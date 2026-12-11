@@ -5,3 +5,5 @@ automation/.logs/
 automation/.artifacts/
 automation/.phase_status/
 .env
+__pycache__/
+*.pyc
