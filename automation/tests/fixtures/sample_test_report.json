@@ -1,0 +1,99 @@
+{
+  "timestamp": "2025-01-15T10:30:00Z",
+  "total": 11,
+  "passed": 10,
+  "failed": 0,
+  "skipped": 1,
+  "summary": "10 passed, 0 failed, 1 skipped out of 11 test files",
+  "results": [
+    {
+      "file": "test_phase_complete.py",
+      "passed": true,
+      "returncode": 0,
+      "stdout": "PASS: test_idempotency\nPASS: test_file_writing\nPASS: test_dry_run_webhook\n",
+      "stderr": "",
+      "duration_s": 0.42
+    },
+    {
+      "file": "test_collect_artifacts.py",
+      "passed": true,
+      "returncode": 0,
+      "stdout": "PASS: test_phase_spec_found\nPASS: test_phase_spec_missing\nPASS: test_git_diff\nPASS: test_missing_artifacts_not_raised\n",
+      "stderr": "",
+      "duration_s": 0.65
+    },
+    {
+      "file": "test_review_engine.py",
+      "passed": true,
+      "returncode": 0,
+      "stdout": "PASS: test_approved\nPASS: test_changes_required_critical\nPASS: test_changes_required_high\nPASS: test_arch_review_flag\n",
+      "stderr": "",
+      "duration_s": 0.31
+    },
+    {
+      "file": "test_github_client.py",
+      "passed": true,
+      "returncode": 0,
+      "stdout": "PASS: test_dry_run_no_token\nPASS: test_create_pr_dry_run\nPASS: test_add_comment_dry_run\n",
+      "stderr": "",
+      "duration_s": 0.28
+    },
+    {
+      "file": "test_local_builder_endpoints.py",
+      "passed": true,
+      "returncode": 0,
+      "stdout": "PASS: test_health_endpoint\nPASS: test_build_valid_payload\nPASS: test_build_missing_fields\n",
+      "stderr": "",
+      "duration_s": 1.20
+    },
+    {
+      "file": "test_review_client.py",
+      "passed": true,
+      "returncode": 0,
+      "stdout": "PASS: test_dry_run_returns_fixture\nPASS: test_json_extraction\nPASS: test_think_tag_stripping\n",
+      "stderr": "",
+      "duration_s": 0.35
+    },
+    {
+      "file": "test_revalidation.py",
+      "passed": true,
+      "returncode": 0,
+      "stdout": "PASS: test_round_increment\nPASS: test_history_preserved\n",
+      "stderr": "",
+      "duration_s": 0.55
+    },
+    {
+      "file": "test_artifact_manifest.py",
+      "passed": true,
+      "returncode": 0,
+      "stdout": "PASS: test_manifest_structure\nPASS: test_missing_artifacts_recorded\n",
+      "stderr": "",
+      "duration_s": 0.40
+    },
+    {
+      "file": "test_audit_log.py",
+      "passed": true,
+      "returncode": 0,
+      "stdout": "PASS: test_audit_append\nPASS: test_audit_idempotency\n",
+      "stderr": "",
+      "duration_s": 0.22
+    },
+    {
+      "file": "test_config_loading.py",
+      "passed": true,
+      "returncode": 0,
+      "stdout": "PASS: test_yaml_config\nPASS: test_env_override\n",
+      "stderr": "",
+      "duration_s": 0.18
+    },
+    {
+      "file": "test_full_cycle.py",
+      "passed": null,
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "",
+      "duration_s": 0.0,
+      "skipped": true
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "decision": "CHANGES_REQUIRED",
+  "summary": "The diff introduces a new validation function and the review engine scaffold, but the architecture document was modified without an explicit ARCH_REVIEW_REQUIRED gate in the CI pipeline. The validation function lacks input sanitisation for Unicode control characters, which is a security concern. Two medium-severity documentation and testing gaps were also identified.",
+  "findings": [
+    {
+      "severity": "HIGH",
+      "category": "Security",
+      "file": "local_builder.py",
+      "line": 51,
+      "description": "validate_topic() strips whitespace and checks length but does not strip Unicode control characters (e.g. null bytes, direction overrides). A crafted topic could produce misleading output filenames or log injection.",
+      "suggestion": "Add a regex or unicodedata filter to remove control characters before the length check: `topic = re.sub(r'[\\x00-\\x1f\\x7f]', '', topic)`."
+    },
+    {
+      "severity": "MEDIUM",
+      "category": "Testing",
+      "file": "automation/scripts/review_engine.py",
+      "line": null,
+      "description": "The new review_engine.py module has no accompanying unit tests in the diff. The acceptance criteria for Phase 1 require test coverage for all new logic.",
+      "suggestion": "Add test_review_engine.py covering: APPROVED path, CHANGES_REQUIRED via CRITICAL, CHANGES_REQUIRED via HIGH+APPROVED-AI, and ARCH_REVIEW_REQUIRED flag."
+    },
+    {
+      "severity": "MEDIUM",
+      "category": "Documentation",
+      "file": "docs/02_SYSTEM_ARCHITECTURE.md",
+      "line": 23,
+      "description": "The architecture diagram now references a Review Automation component and an AI Review API, but the component responsibilities section below the diagram was not updated to describe these new components.",
+      "suggestion": "Add entries for 'Review Automation' and 'AI Review API' in the Component Responsibilities table with a one-line description each."
+    }
+  ],
+  "confidence": 0.87,
+  "reviewed_at": "2025-01-15T10:35:42Z"
+}

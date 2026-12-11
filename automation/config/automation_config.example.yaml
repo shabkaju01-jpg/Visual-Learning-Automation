@@ -1,0 +1,49 @@
+# VLAS Review Automation Configuration — Example / Template
+# Copy this file to automation_config.yaml and adjust as needed.
+# Never put real secrets in this file. Use .env for all credentials.
+
+# ── Review AI ──────────────────────────────────────────────────────────────────
+review_ai:
+  provider: openai                          # or: ollama, azure, lm_studio
+  base_url: https://api.openai.com          # Ollama: http://127.0.0.1:11434
+  model: gpt-4o                             # Ollama example: qwen2.5:3b
+  max_diff_tokens: 8000
+  timeout_seconds: 120
+  max_retries: 3
+  backoff_delays: [2, 4, 8]
+
+# ── n8n Integration ────────────────────────────────────────────────────────────
+n8n:
+  base_url: http://localhost:5678
+  webhook_path: /webhook/vlas-review-trigger
+  timeout_seconds: 30
+
+# ── Python Builder ─────────────────────────────────────────────────────────────
+builder:
+  base_url: http://127.0.0.1:8765
+  collect_path: /review/collect
+  analyze_path: /review/analyze
+  collect_timeout_seconds: 120
+  analyze_timeout_seconds: 300
+
+# ── Artifact Storage ───────────────────────────────────────────────────────────
+artifacts:
+  dir: automation/.artifacts
+  retention_days: 30
+
+# ── Review Decision Rules ──────────────────────────────────────────────────────
+decision:
+  blocker_severities: [CRITICAL, HIGH]
+  arch_files:
+    - docs/02_SYSTEM_ARCHITECTURE.md
+
+# ── Logging ────────────────────────────────────────────────────────────────────
+logging:
+  dir: automation/.logs
+  level: INFO
+  console: true
+
+# ── GitHub ─────────────────────────────────────────────────────────────────────
+github:
+  base_branch: main
+  auto_merge: false                         # NEVER set to true
