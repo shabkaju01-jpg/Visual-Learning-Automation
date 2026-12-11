@@ -142,10 +142,7 @@ class TestOutputFiles(unittest.TestCase):
         import shutil
         import tempfile
         import pathlib
-
-        # Patch shutil.which to simulate mmdc absent and playwright present so only mmdc warning fires
-        orig_which = shutil.which
-        orig_root_check = None
+        import tempfile
 
         payload = {
             "topic": "Test Missing SVG Warning",
@@ -163,18 +160,27 @@ class TestOutputFiles(unittest.TestCase):
         }
 
         import local_builder as lb
+
+        # Patch shutil.which so mmdc is not found globally, and patch lb.ROOT to a
+        # temp directory that has no node_modules so the local-path fallback also fails.
         orig_which_fn = shutil.which
+        orig_root = lb.ROOT
 
         def patched_which(name):
             if name == "mmdc":
-                return None  # simulate mmdc absent
+                return None  # simulate mmdc absent globally
             return orig_which_fn(name)
 
-        shutil.which = patched_which
-        try:
-            result = lb.build(payload)
-        finally:
-            shutil.which = orig_which_fn
+        with tempfile.TemporaryDirectory() as tmp:
+            lb.ROOT = pathlib.Path(tmp)
+            lb.OUT = pathlib.Path(tmp) / "output"
+            shutil.which = patched_which
+            try:
+                result = lb.build(payload)
+            finally:
+                shutil.which = orig_which_fn
+                lb.ROOT = orig_root
+                lb.OUT = orig_root / "output"
 
         self.assertIn("warnings", result, "Result must have a 'warnings' key")
         self.assertTrue(len(result["warnings"]) > 0, "Warnings list must be non-empty when mmdc is absent")

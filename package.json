@@ -1,0 +1,9 @@
+{
+  "name": "visual-learning-automation-studio",
+  "version": "1.0.0",
+  "private": true,
+  "devDependencies": {
+    "@mermaid-js/mermaid-cli": "^12.2.0",
+    "playwright": "^1.66.0"
+  }
+}

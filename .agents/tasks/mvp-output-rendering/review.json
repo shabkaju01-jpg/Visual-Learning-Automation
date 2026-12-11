@@ -1,0 +1,20 @@
+{
+  "verdict": "CHANGES_REQUESTED",
+  "findings": [
+    {
+      "id": "B1",
+      "summary": "index.html always uses <pre> fallback; <img src=\"architecture.svg\"> branch is unreachable",
+      "file": "local_builder.py",
+      "detail": "make_html() checks (folder/\"architecture.svg\").exists() before mmdc has run, so the SVG <img> branch is never taken. The generated index.html contains raw Mermaid source text even when architecture.svg exists in the same folder. Confirmed in output/machine-learning-basics-20261211-124849/index.html which has <pre>graph LR…</pre> at char 2418 despite a 200 KB architecture.svg being present. Violates Phase 1 requirement 6 and AC 6.",
+      "correction": "Move the index.html write step to after the mmdc block (and patch the diagram element when SVG is confirmed generated), or regenerate/update the diagram section of index.html post-SVG creation."
+    },
+    {
+      "id": "B2",
+      "summary": "mmdc fallback chain stops at local node_modules; npx fallback is absent",
+      "file": "local_builder.py",
+      "detail": "The resolution chain is: shutil.which(\"mmdc\") → node_modules/.bin/mmdc[.cmd]. When both are absent m=None and the code emits \"mmdc not installed; source .mmd saved\" with no npx attempt. Confirmed with Select-String \"npx\" returning no matches in local_builder.py or render.js. Violates AC 5 which requires the full chain (global → local node_modules → npx).",
+      "correction": "Add a third branch: when m is still None after the local check, attempt [\"npx\", \"mmdc\"] (guard with shutil.which(\"npx\") to avoid a useless subprocess on systems without Node)."
+    }
+  ],
+  "reviewDoc": "j:\\Android\\GenAI\\ShabKaju\\Visual-Learning-Automation-Studio-MVP\\.agents\\tasks\\mvp-output-rendering\\review.md"
+}

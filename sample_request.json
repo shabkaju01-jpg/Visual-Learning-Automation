@@ -1,0 +1,8 @@
+{
+  "topic": "RAG Architecture",
+  "level": "Beginner to Intermediate",
+  "language": "English",
+  "output": "Educational Infographic",
+  "aspect_ratio": "16:9",
+  "model": "qwen3:4b"
+}

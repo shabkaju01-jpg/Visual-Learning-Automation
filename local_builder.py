@@ -51,11 +51,26 @@ def build(p):
  md+="\n\n## Interview questions\n"+"\n".join(str(i+1)+". "+str(x) for i,x in enumerate(c["interview_questions"]))
  (folder/"explanations.md").write_text(md,encoding="utf-8")
  (folder/"illustration_prompts.md").write_text("# Gemini illustration prompts\n\n"+"\n\n".join("## Prompt "+str(i+1)+"\n"+str(x) for i,x in enumerate(c["illustration_prompts"])),encoding="utf-8")
- (folder/"index.html").write_text(make_html(p,folder),encoding="utf-8")
- r={"status":"completed","folder":str(folder),"files":["learning_content.json","explanations.md","architecture.mmd","illustration_prompts.md","index.html"],"rendered":{},"warnings":[]}
+ r={"status":"completed","folder":str(folder),"files":["learning_content.json","explanations.md","architecture.mmd","illustration_prompts.md"],"rendered":{},"warnings":[]}
  m=shutil.which("mmdc")
- if not m: m=str(ROOT/"node_modules"/".bin"/"mmdc") if (ROOT/"node_modules"/".bin"/"mmdc").exists() or (ROOT/"node_modules"/".bin"/"mmdc.cmd").exists() else None
- if m:
+ if not m:
+  local_mmdc=ROOT/"node_modules"/".bin"/"mmdc.cmd"
+  local_mmdc_nix=ROOT/"node_modules"/".bin"/"mmdc"
+  if local_mmdc.exists() or local_mmdc_nix.exists(): m=str(local_mmdc) if local_mmdc.exists() else str(local_mmdc_nix)
+  elif shutil.which("npx"): m=None; _use_npx=True
+  else: _use_npx=False
+ else: _use_npx=False
+ if not m and locals().get("_use_npx"):
+  try:
+   x=subprocess.run(["npx","mmdc","-i",str(folder/"architecture.mmd"),"-o",str(folder/"architecture.svg"),"-b","white"],capture_output=True,text=True,timeout=120)
+   r["rendered"]["architecture_svg"]=x.returncode==0
+   if x.returncode==0:
+    svg=folder/"architecture.svg"
+    if svg.exists() and svg.stat().st_size>0 and b"<svg" in svg.read_bytes():r["files"].append("architecture.svg")
+    else:r["rendered"]["architecture_svg"]=False;r["warnings"].append("SVG generation produced invalid output")
+   else:r["warnings"].append("Mermaid error (npx): "+x.stderr[-350:])
+  except Exception as ex:r["rendered"]["architecture_svg"]=False;r["warnings"].append("npx mmdc failed: "+str(ex))
+ elif m:
   try:
    x=subprocess.run([m,"-i",str(folder/"architecture.mmd"),"-o",str(folder/"architecture.svg"),"-b","white"],capture_output=True,text=True,timeout=120)
    r["rendered"]["architecture_svg"]=x.returncode==0
@@ -66,6 +81,8 @@ def build(p):
    else:r["warnings"].append("Mermaid error: "+x.stderr[-350:])
   except Exception as ex:r["rendered"]["architecture_svg"]=False;r["warnings"].append("mmdc failed: "+str(ex))
  else:r["rendered"]["architecture_svg"]=False;r["warnings"].append("mmdc not installed; source .mmd saved")
+ (folder/"index.html").write_text(make_html(p,folder),encoding="utf-8")
+ if "index.html" not in r["files"]:r["files"].append("index.html")
  node=shutil.which("node")
  if node and (ROOT/"node_modules"/"playwright").exists():
   try:
