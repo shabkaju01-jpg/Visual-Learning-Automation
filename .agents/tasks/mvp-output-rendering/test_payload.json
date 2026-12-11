@@ -1,0 +1,30 @@
+{
+  "topic": "Machine Learning Basics",
+  "level": "Beginner",
+  "content": {
+    "title": "Machine Learning Basics",
+    "subtitle": "From Data to Predictions",
+    "learning_objective": "Understand the core concepts of machine learning",
+    "introduction": "Machine learning enables computers to learn from data without explicit programming.",
+    "key_concepts": [
+      {"title": "Supervised Learning", "explanation": "Training with labeled data", "example": "Spam detection"},
+      {"title": "Unsupervised Learning", "explanation": "Finding patterns in unlabeled data", "example": "Customer clustering"},
+      {"title": "Neural Networks", "explanation": "Layers of interconnected nodes", "example": "Image recognition"}
+    ],
+    "workflow_steps": [
+      {"title": "Data Collection", "description": "Gather and clean training data"},
+      {"title": "Feature Engineering", "description": "Select and transform input variables"},
+      {"title": "Model Training", "description": "Fit the model to training data"},
+      {"title": "Evaluation", "description": "Measure accuracy on test data"}
+    ],
+    "real_world_example": "Netflix recommends movies using collaborative filtering, a machine learning technique.",
+    "takeaways": ["Data quality matters most", "Start with simple models", "Validate on unseen data"],
+    "interview_questions": ["What is overfitting?", "Explain bias-variance tradeoff", "When would you use clustering?"],
+    "mermaid_diagram": "graph LR\n  A[Raw Data] --> B[Preprocessing]\n  B --> C[Feature Engineering]\n  C --> D[Model Training]\n  D --> E[Evaluation]\n  E --> F[Deployment]",
+    "illustration_prompts": [
+      "A flowchart showing data flowing through a machine learning pipeline",
+      "Visual comparison of supervised vs unsupervised learning",
+      "Neural network diagram with labeled layers"
+    ]
+  }
+}
