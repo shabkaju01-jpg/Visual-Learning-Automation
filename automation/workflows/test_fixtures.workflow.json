@@ -1,0 +1,117 @@
+{
+  "name": "VLAS Dev Review — Fixture Dry-Run",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "vlas-review-trigger-test",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "node-test-webhook",
+      "name": "Test Trigger Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "webhookId": "vlas-review-trigger-test"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Simulate collect_artifacts using fixture data\nconst triggerBody = $input.item.json.body || {};\nconst phaseId = triggerBody.phase_id || 'test-phase-01';\nconst executionId = triggerBody.execution_id || 'fixture-exec-001';\n\nreturn [\n  {\n    json: {\n      execution_id: executionId,\n      phase_id: phaseId,\n      collected_at: new Date().toISOString(),\n      artifacts: {\n        phase_spec: { status: 'found', path: 'automation/tests/fixtures/sample_phase_spec.md' },\n        git_diff: { status: 'found', method: 'fixture', diff_lines: 50 },\n        changed_files: { status: 'found', count: 3, files: ['local_builder.py', 'automation/scripts/review_engine.py', 'docs/02_SYSTEM_ARCHITECTURE.md'] },\n        test_report: { status: 'completed', passed: 10, failed: 0, skipped: 1 },\n        arch_changes: { status: 'found', touched: true, file: 'docs/02_SYSTEM_ARCHITECTURE.md' },\n        known_issues: { status: 'not_found' },\n        chatgpt_package: { status: 'not_found' }\n      },\n      fixture: true\n    }\n  }\n];"
+      },
+      "id": "node-fixture-collect",
+      "name": "Fixture: Collect Artifacts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Simulate AI review using fixture response (sample_review_response.json)\nconst artifacts = $input.item.json;\n\nreturn [\n  {\n    json: {\n      decision: 'CHANGES_REQUIRED',\n      summary: 'Fixture: validate_topic() lacks Unicode control character sanitisation. Two medium findings for documentation and testing gaps.',\n      findings: [\n        {\n          severity: 'HIGH',\n          category: 'Security',\n          file: 'local_builder.py',\n          line: 51,\n          description: 'validate_topic() does not strip Unicode control characters.',\n          suggestion: 'Add regex filter: re.sub(r\"[\\\\x00-\\\\x1f\\\\x7f]\", \"\", topic)'\n        },\n        {\n          severity: 'MEDIUM',\n          category: 'Testing',\n          file: 'automation/scripts/review_engine.py',\n          line: null,\n          description: 'No unit tests for review_engine.py in diff.',\n          suggestion: 'Add test_review_engine.py covering all decision branches.'\n        },\n        {\n          severity: 'MEDIUM',\n          category: 'Documentation',\n          file: 'docs/02_SYSTEM_ARCHITECTURE.md',\n          line: 23,\n          description: 'Architecture diagram updated but Component Responsibilities table not updated.',\n          suggestion: 'Add entries for Review Automation and AI Review API components.'\n        }\n      ],\n      confidence: 0.87,\n      reviewed_at: new Date().toISOString(),\n      fixture: true,\n      execution_id: artifacts.execution_id,\n      phase_id: artifacts.phase_id\n    }\n  }\n];"
+      },
+      "id": "node-fixture-ai-review",
+      "name": "Fixture: AI Review",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [750, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const reviewData = $input.item.json;\nconst decision = reviewData.decision || 'UNKNOWN';\nconst findings = reviewData.findings || [];\n\nconst criticalCount = findings.filter(f => f.severity === 'CRITICAL').length;\nconst highCount = findings.filter(f => f.severity === 'HIGH').length;\nconst blockerCount = criticalCount + highCount;\n\nlet nextAction;\nif (decision === 'APPROVED') {\n  nextAction = 'prepare_pr';\n} else {\n  nextAction = 'notify_developer';\n}\n\nreturn [\n  {\n    json: {\n      execution_id: reviewData.execution_id,\n      phase_id: reviewData.phase_id,\n      decision: decision,\n      next_action: nextAction,\n      blocker_count: blockerCount,\n      flags: reviewData.arch_touched ? ['ARCH_REVIEW_REQUIRED'] : [],\n      findings_summary: {\n        critical: criticalCount,\n        high: highCount,\n        medium: findings.filter(f => f.severity === 'MEDIUM').length,\n        total: findings.length\n      },\n      timestamp: new Date().toISOString(),\n      fixture: true\n    }\n  }\n];"
+      },
+      "id": "node-fixture-decision",
+      "name": "Fixture: Review Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1000, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}"
+      },
+      "id": "node-test-respond",
+      "name": "Respond with Fixture Decision",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1250, 300]
+    }
+  ],
+  "connections": {
+    "Test Trigger Webhook": {
+      "main": [
+        [
+          {
+            "node": "Fixture: Collect Artifacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fixture: Collect Artifacts": {
+      "main": [
+        [
+          {
+            "node": "Fixture: AI Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fixture: AI Review": {
+      "main": [
+        [
+          {
+            "node": "Fixture: Review Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fixture: Review Decision": {
+      "main": [
+        [
+          {
+            "node": "Respond with Fixture Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "pinData": {},
+  "versionId": "1.0.0",
+  "id": "vlas-dev-review-fixture",
+  "tags": ["vlas", "review", "test", "fixture"]
+}

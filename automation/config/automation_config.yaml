@@ -1,0 +1,64 @@
+# VLAS Review Automation Configuration
+# All secrets MUST be in .env — never in this file.
+# This file contains only tunables.
+
+# ── Review AI ──────────────────────────────────────────────────────────────────
+review_ai:
+  # Provider name (informational; actual endpoint set via REVIEW_AI_BASE_URL)
+  provider: openai
+  # OpenAI-compatible endpoint. Override with REVIEW_AI_BASE_URL env var.
+  base_url: https://api.openai.com
+  # Model name. Override with REVIEW_AI_MODEL env var.
+  model: gpt-4o
+  # Maximum tokens to send in the diff section
+  max_diff_tokens: 8000
+  # Request timeout in seconds
+  timeout_seconds: 120
+  # Retry attempts on 429/5xx
+  max_retries: 3
+  # Backoff delays in seconds (one per retry)
+  backoff_delays: [2, 4, 8]
+
+# ── n8n Integration ────────────────────────────────────────────────────────────
+n8n:
+  base_url: http://localhost:5678
+  webhook_path: /webhook/vlas-review-trigger
+  # Timeout for n8n webhook calls in seconds
+  timeout_seconds: 30
+
+# ── Python Builder ─────────────────────────────────────────────────────────────
+builder:
+  base_url: http://127.0.0.1:8765
+  collect_path: /review/collect
+  analyze_path: /review/analyze
+  collect_timeout_seconds: 120
+  analyze_timeout_seconds: 300
+
+# ── Artifact Storage ───────────────────────────────────────────────────────────
+artifacts:
+  # Relative to repo root
+  dir: automation/.artifacts
+  # Keep artifacts for N days (0 = keep forever)
+  retention_days: 0
+
+# ── Review Decision Rules ──────────────────────────────────────────────────────
+decision:
+  # Severity levels that count as blockers
+  blocker_severities: [CRITICAL, HIGH]
+  # Files whose change triggers ARCH_REVIEW_REQUIRED flag
+  arch_files:
+    - docs/02_SYSTEM_ARCHITECTURE.md
+
+# ── Logging ────────────────────────────────────────────────────────────────────
+logging:
+  dir: automation/.logs
+  level: INFO
+  # Set to true to also print logs to stdout
+  console: true
+
+# ── GitHub ─────────────────────────────────────────────────────────────────────
+github:
+  # Default base branch for PRs
+  base_branch: main
+  # Never set to true in this file
+  auto_merge: false

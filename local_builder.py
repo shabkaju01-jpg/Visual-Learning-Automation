@@ -104,12 +104,55 @@ class H(BaseHTTPRequestHandler):
  def do_GET(self):
   self.sendj(200,{"status":"ok","service":"vlas-builder","output":str(OUT)}) if self.path=="/health" else self.sendj(404,{"error":"Not found"})
  def do_POST(self):
-  if self.path!="/build":self.sendj(404,{"error":"Not found"});return
-  try:
-   n=int(self.headers.get("Content-Length","0"))
-   if n<1 or n>2000000:raise ValueError("Body must be 1 byte to 2 MB")
-   self.sendj(200,build(json.loads(self.rfile.read(n).decode("utf-8"))))
-  except Exception as ex:self.sendj(400,{"status":"error","error":str(ex)})
+  if self.path=="/build":
+   try:
+    n=int(self.headers.get("Content-Length","0"))
+    if n<1 or n>2000000:raise ValueError("Body must be 1 byte to 2 MB")
+    self.sendj(200,build(json.loads(self.rfile.read(n).decode("utf-8"))))
+   except Exception as ex:self.sendj(400,{"status":"error","error":str(ex)})
+  elif self.path=="/review/collect":
+   try:
+    n=int(self.headers.get("Content-Length","0"))
+    if n<1 or n>1000000:raise ValueError("Body must be 1 byte to 1 MB")
+    body=json.loads(self.rfile.read(n).decode("utf-8"))
+    phase_id=body.get("phase_id","")
+    execution_id=body.get("execution_id","")
+    if not phase_id or not execution_id:raise ValueError("phase_id and execution_id are required")
+    scripts_dir=ROOT/"automation"/"scripts"
+    r=subprocess.run([__import__("sys").executable,str(scripts_dir/"collect_artifacts.py"),"--phase",phase_id,"--execution-id",execution_id],capture_output=True,text=True,cwd=str(ROOT),timeout=120)
+    if r.returncode!=0:raise RuntimeError(r.stderr[-500:] or "collect_artifacts failed")
+    out=r.stdout.strip()
+    # Find the JSON portion (last {...} block)
+    import re as _re
+    m=_re.search(r'\{.*\}',out,_re.DOTALL)
+    self.sendj(200,json.loads(m.group(0)) if m else {"status":"completed","output":out})
+   except Exception as ex:self.sendj(400,{"status":"error","error":str(ex)})
+  elif self.path=="/review/analyze":
+   try:
+    n=int(self.headers.get("Content-Length","0"))
+    if n<1 or n>1000000:raise ValueError("Body must be 1 byte to 1 MB")
+    body=json.loads(self.rfile.read(n).decode("utf-8"))
+    phase_id=body.get("phase_id","")
+    execution_id=body.get("execution_id","")
+    if not phase_id or not execution_id:raise ValueError("phase_id and execution_id are required")
+    import os as _os
+    live_mode=_os.environ.get("REVIEW_LIVE_MODE","0")=="1"
+    scripts_dir=ROOT/"automation"/"scripts"
+    # Run review client
+    rc_args=[__import__("sys").executable,str(scripts_dir/"review_client.py"),"--execution-id",execution_id,"--phase",phase_id]
+    if not live_mode:rc_args.append("--dry-run")
+    r=subprocess.run(rc_args,capture_output=True,text=True,cwd=str(ROOT),timeout=300)
+    if r.returncode!=0:raise RuntimeError(r.stderr[-500:] or "review_client failed")
+    # Run review engine
+    re_args=[__import__("sys").executable,str(scripts_dir/"review_engine.py"),"--execution-id",execution_id,"--phase",phase_id]
+    r2=subprocess.run(re_args,capture_output=True,text=True,cwd=str(ROOT),timeout=60)
+    if r2.returncode!=0:raise RuntimeError(r2.stderr[-500:] or "review_engine failed")
+    out=r2.stdout.strip()
+    import re as _re
+    m=_re.search(r'\{.*\}',out,_re.DOTALL)
+    self.sendj(200,json.loads(m.group(0)) if m else {"status":"completed","output":out})
+   except Exception as ex:self.sendj(400,{"status":"error","error":str(ex)})
+  else:self.sendj(404,{"error":"Not found"})
  def log_message(self,fmt,*args):print("[builder] "+(fmt%args))
 if __name__=="__main__":
  OUT.mkdir(exist_ok=True);print("VLAS builder listening at http://127.0.0.1:8765");HTTPServer(("127.0.0.1",8765),H).serve_forever()

@@ -1,0 +1,94 @@
+diff --git a/local_builder.py b/local_builder.py
+index a1b2c3d..e4f5g6h 100644
+--- a/local_builder.py
++++ b/local_builder.py
+@@ -1,6 +1,7 @@
+ #!/usr/bin/env python3
+ from http.server import BaseHTTPRequestHandler, HTTPServer
+ from pathlib import Path
+ from datetime import datetime
++import os
+ import json,re,html,subprocess,shutil
+ 
+ ROOT=Path(__file__).resolve().parent
+@@ -45,8 +46,15 @@ def build(p):
+  if r["warnings"]:r["status"]="completed_with_warnings"
+  return r
++
++def validate_topic(topic: str) -> str:
++    """Validate and sanitise the topic string."""
++    if not isinstance(topic, str):
++        raise ValueError("topic must be a string")
++    topic = topic.strip()
++    if len(topic) < 3:
++        raise ValueError("topic must be at least 3 characters")
++    if len(topic) > 500:
++        raise ValueError("topic must be at most 500 characters")
++    return topic
++
+ class H(BaseHTTPRequestHandler):
+  def sendj(self,code,obj):
+   b=json.dumps(obj,ensure_ascii=False).encode()
+diff --git a/automation/scripts/review_engine.py b/automation/scripts/review_engine.py
+new file mode 100644
+index 0000000..1234567
+--- /dev/null
++++ b/automation/scripts/review_engine.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++"""review_engine.py — Apply decision rules to a parsed AI review."""
++
++import json
++import sys
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parent.parent.parent
++AUTOMATION = ROOT / "automation"
++ARTIFACTS_DIR = AUTOMATION / ".artifacts"
++PHASE_STATUS_DIR = AUTOMATION / ".phase_status"
++
++
++def apply_decision(review_data: dict, arch_touched: bool) -> dict:
++    findings = review_data.get("findings", [])
++    ai_decision = review_data.get("decision", "CHANGES_REQUIRED").upper()
++
++    critical_count = sum(1 for f in findings if f.get("severity") == "CRITICAL")
++    high_count = sum(1 for f in findings if f.get("severity") == "HIGH")
++
++    if critical_count > 0:
++        final_decision = "CHANGES_REQUIRED"
++    elif high_count > 0 and ai_decision == "APPROVED":
++        final_decision = "CHANGES_REQUIRED"
++    elif ai_decision == "CHANGES_REQUIRED":
++        final_decision = "CHANGES_REQUIRED"
++    else:
++        final_decision = "APPROVED"
++
++    flags = []
++    if arch_touched:
++        flags.append("ARCH_REVIEW_REQUIRED")
++
++    return {
++        "final_decision": final_decision,
++        "critical_count": critical_count,
++        "high_count": high_count,
++        "flags": flags,
++    }
++
++
++if __name__ == "__main__":
++    print("review_engine module — import and call apply_decision()")
+diff --git a/docs/02_SYSTEM_ARCHITECTURE.md b/docs/02_SYSTEM_ARCHITECTURE.md
+index 9876543..abcdef0 100644
+--- a/docs/02_SYSTEM_ARCHITECTURE.md
++++ b/docs/02_SYSTEM_ARCHITECTURE.md
+@@ -20,6 +20,10 @@ graph LR
+     B --> C[Python Builder]
+     C --> D[Mermaid CLI]
+     C --> E[Playwright]
++    C --> F[Review Automation]
++    F --> G[n8n Workflow]
++    G --> H[AI Review API]
++    H --> F
+ 
+ ## Component Responsibilities

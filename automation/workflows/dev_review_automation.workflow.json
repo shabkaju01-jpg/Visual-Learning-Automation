@@ -1,0 +1,169 @@
+{
+  "name": "VLAS Dev Review Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "vlas-review-trigger",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "node-webhook-trigger",
+      "name": "Review Trigger Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "webhookId": "vlas-review-trigger"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/review/collect",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "phase_id",
+              "value": "={{ $json.body.phase_id }}"
+            },
+            {
+              "name": "execution_id",
+              "value": "={{ $json.body.execution_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "node-collect-artifacts",
+      "name": "Collect Artifacts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/review/analyze",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "phase_id",
+              "value": "={{ $('Review Trigger Webhook').item.json.body.phase_id }}"
+            },
+            {
+              "name": "execution_id",
+              "value": "={{ $('Review Trigger Webhook').item.json.body.execution_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "node-ai-review",
+      "name": "AI Review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [750, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const triggerBody = $('Review Trigger Webhook').item.json.body || {};\nconst reviewData = $input.item.json || {};\n\nconst decision = reviewData.decision || 'UNKNOWN';\nconst blockerCount = reviewData.blocker_count || 0;\nconst executionId = triggerBody.execution_id || reviewData.execution_id || '';\nconst phaseId = triggerBody.phase_id || reviewData.phase_id || '';\n\nlet nextAction;\nif (decision === 'APPROVED') {\n  nextAction = 'prepare_pr';\n} else {\n  nextAction = 'notify_developer';\n}\n\nreturn [\n  {\n    json: {\n      execution_id: executionId,\n      phase_id: phaseId,\n      decision: decision,\n      next_action: nextAction,\n      blocker_count: blockerCount,\n      flags: reviewData.flags || [],\n      timestamp: new Date().toISOString()\n    }\n  }\n];"
+      },
+      "id": "node-review-decision",
+      "name": "Review Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1000, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}"
+      },
+      "id": "node-respond",
+      "name": "Respond with Decision",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1250, 300]
+    }
+  ],
+  "connections": {
+    "Review Trigger Webhook": {
+      "main": [
+        [
+          {
+            "node": "Collect Artifacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Artifacts": {
+      "main": [
+        [
+          {
+            "node": "AI Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Review": {
+      "main": [
+        [
+          {
+            "node": "Review Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Review Decision": {
+      "main": [
+        [
+          {
+            "node": "Respond with Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "pinData": {},
+  "versionId": "1.0.0",
+  "id": "vlas-dev-review-automation",
+  "tags": ["vlas", "review", "automation"]
+}
