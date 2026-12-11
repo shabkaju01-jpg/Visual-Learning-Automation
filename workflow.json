@@ -9,13 +9,10 @@
         "options": {}
       },
       "id": "1c1a5b36-1a8e-4f7a-8d4d-01a2b3c4d501",
-      "name": "Topic Webhook",
+      "name": "Webhook / Input",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2.1,
-      "position": [
-        240,
-        300
-      ],
+      "position": [240, 300],
       "webhookId": "vlas-local-topic-webhook"
     },
     {
@@ -33,7 +30,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ { model: ($json.body.model || 'qwen3:4b'), prompt: 'You are an expert technical educator. Topic: ' + $json.body.topic + '. Level: ' + ($json.body.level || 'Beginner to Intermediate') + '. Language: ' + ($json.body.language || 'English') + '. Return ONLY valid JSON with keys title, subtitle, learning_objective, introduction, key_concepts (4-6 objects with title, explanation, example), workflow_steps (4-7 objects with title, description), real_world_example, takeaways (3-5 strings), interview_questions (3-5 strings), mermaid_diagram (valid Mermaid flowchart TD source, no fences), illustration_prompts (3-5 detailed prompts). Use simple English, explain acronyms, avoid unsupported statistics, keep text concise for a 16:9 infographic.', format: 'json', stream: false, options: { temperature: 0.25 } } }}",
+        "jsonBody": "={{ { model: ($json.body.model || 'qwen2.5:3b'), prompt: 'You are an expert technical educator. Topic: ' + $json.body.topic + '. Level: ' + ($json.body.level || 'Beginner to Intermediate') + '. Language: ' + ($json.body.language || 'English') + '. Return ONLY valid JSON (no markdown, no code fences, no explanation) with exactly these keys: title (string), subtitle (string), learning_objective (string), introduction (string), key_concepts (array of 4-6 objects each with title/explanation/example strings), workflow_steps (array of 4-7 objects each with title/description strings), real_world_example (string), takeaways (array of 3-5 strings), interview_questions (array of 3-5 strings), mermaid_diagram (valid Mermaid flowchart TD source as a plain string, no code fences), illustration_prompts (array of 3-5 detailed strings). Keep all text concise for a 16:9 infographic.', format: 'json', stream: false, options: { temperature: 0.25, num_predict: 2048 } } }}",
         "options": {
           "timeout": 300000
         }
@@ -42,23 +39,17 @@
       "name": "Generate Content - Ollama",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [
-        480,
-        300
-      ]
+      "position": [480, 300]
     },
     {
       "parameters": {
-        "jsCode": "const response = $input.first().json.response;\nif (!response || typeof response !== 'string') throw new Error('Ollama response missing. Check Ollama and model availability.');\nlet content; try { content = JSON.parse(response); } catch(e) { throw new Error('Ollama returned invalid JSON: '+e.message); }\nconst required=['title','subtitle','learning_objective','introduction','key_concepts','workflow_steps','real_world_example','takeaways','interview_questions','mermaid_diagram','illustration_prompts'];\nconst missing=required.filter(k=>content[k]===undefined||content[k]===null); if(missing.length) throw new Error('Missing fields: '+missing.join(', '));\nfor(const k of ['key_concepts','workflow_steps','takeaways','interview_questions','illustration_prompts']) if(!Array.isArray(content[k])) throw new Error(k+' must be an array.');\nconst input=$('Topic Webhook').first().json.body||{};\nreturn [{json:{topic:input.topic,level:input.level||'Beginner to Intermediate',language:input.language||'English',output:input.output||'Educational Infographic',aspect_ratio:input.aspect_ratio||'16:9',content}}];"
+        "jsCode": "// --- Defensive response extraction ---\nconst raw = $input.first().json.response;\nif (!raw || typeof raw !== 'string') {\n  throw new Error('Ollama response missing or not a string. Check Ollama service and model availability.');\n}\n\n// Strip <think>...</think> blocks emitted by reasoning models (e.g. qwen3)\nlet cleaned = raw.replace(/<think>[\\s\\S]*?<\\/think>/g, '').trim();\n\n// Extract first JSON object in case there is surrounding text\nconst match = cleaned.match(/\\{[\\s\\S]*\\}/);\nif (!match) throw new Error('No JSON object found in Ollama response. Raw (first 300): ' + raw.slice(0, 300));\ncleaned = match[0];\n\nlet content;\ntry {\n  content = JSON.parse(cleaned);\n} catch (e) {\n  throw new Error('Ollama returned invalid JSON: ' + e.message + '. Raw (first 300): ' + raw.slice(0, 300));\n}\n\n// Validate required fields\nconst required = [\n  'title', 'subtitle', 'learning_objective', 'introduction',\n  'key_concepts', 'workflow_steps', 'real_world_example',\n  'takeaways', 'interview_questions', 'mermaid_diagram', 'illustration_prompts'\n];\nconst missing = required.filter(k => content[k] === undefined || content[k] === null);\nif (missing.length) throw new Error('Missing fields from Ollama: ' + missing.join(', '));\n\n// Validate array fields\nfor (const k of ['key_concepts', 'workflow_steps', 'takeaways', 'interview_questions', 'illustration_prompts']) {\n  if (!Array.isArray(content[k])) throw new Error(k + ' must be an array, got: ' + typeof content[k]);\n}\n\n// Strip any accidental code fences from mermaid_diagram\ncontent.mermaid_diagram = content.mermaid_diagram\n  .replace(/^```[a-z]*\\n?/i, '')\n  .replace(/```$/i, '')\n  .trim();\n\n// Pull original request fields\nconst input = $('Webhook / Input').first().json.body || {};\n\nreturn [{ json: {\n  topic: input.topic,\n  level: input.level || 'Beginner to Intermediate',\n  language: input.language || 'English',\n  output: input.output || 'Educational Infographic',\n  aspect_ratio: input.aspect_ratio || '16:9',\n  content\n}}];"
       },
       "id": "3c3a5b36-3a8e-4f7a-8d4d-01a2b3c4d503",
-      "name": "Parse and Validate JSON",
+      "name": "Prepare Builder Payload",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [
-        720,
-        300
-      ]
+      "position": [720, 300]
     },
     {
       "parameters": {
@@ -81,17 +72,26 @@
         }
       },
       "id": "4d4a5b36-4a8e-4f7a-8d4d-01a2b3c4d504",
-      "name": "Build Local Learning Package",
+      "name": "Generate Infographic - Python",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [
-        960,
-        300
-      ]
+      "position": [960, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  status: $json.status,\n  topic: $('Prepare Builder Payload').first().json.topic,\n  folder: $json.folder,\n  files: $json.files,\n  rendered: $json.rendered,\n  warnings: $json.warnings\n} }}",
+        "options": {}
+      },
+      "id": "5e5a5b36-5a8e-4f7a-8d4d-01a2b3c4d505",
+      "name": "Generated learning materials",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1200, 300]
     }
   ],
   "connections": {
-    "Topic Webhook": {
+    "Webhook / Input": {
       "main": [
         [
           {
@@ -106,18 +106,29 @@
       "main": [
         [
           {
-            "node": "Parse and Validate JSON",
+            "node": "Prepare Builder Payload",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Parse and Validate JSON": {
+    "Prepare Builder Payload": {
       "main": [
         [
           {
-            "node": "Build Local Learning Package",
+            "node": "Generate Infographic - Python",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Infographic - Python": {
+      "main": [
+        [
+          {
+            "node": "Generated learning materials",
             "type": "main",
             "index": 0
           }
@@ -130,7 +141,7 @@
     "executionOrder": "v1",
     "saveManualExecutions": true
   },
-  "versionId": "vlas-local-mvp-v1",
+  "versionId": "vlas-local-mvp-v2",
   "meta": {
     "templateCredsSetupCompleted": true
   },
