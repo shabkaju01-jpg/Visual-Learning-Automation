@@ -1,7 +1,7 @@
 # Visual Learning Automation Studio — Documentation Index
 
-**Branch:** master  
-**Last updated:** Stage 5 — Final Documentation and Quality Review
+**Branch:** phase/0-corrections  
+**Last updated:** Phase 0 review corrections — documentation refresh (Fix 8)
 
 ---
 
@@ -21,11 +21,15 @@ Everything runs on a Windows developer machine. No cloud APIs, subscriptions, or
 | AI content generation via Ollama (local LLM) | Implemented |
 | Structured JSON schema enforcement (11 required fields) | Implemented |
 | Markdown and HTML output from every run | Implemented |
-| Mermaid diagram rendering to SVG | Implemented (requires Mermaid CLI) |
-| PNG screenshot and PDF export | Implemented (requires Playwright + Chromium) |
+| Mermaid diagram rendering to SVG | Implemented (project-local Mermaid CLI preferred) |
+| PNG screenshot and PDF export | Implemented (requires Playwright + Chromium; PNG and PDF tracked as separate outcomes) |
 | Model selection per request (`qwen3:4b` / `qwen2.5:3b`) | Implemented |
 | Health-check endpoint for startup verification | Implemented |
-| Automated test suite (9 tests) | Implemented |
+| Strict request validation with structured error details | Implemented |
+| Explicit rendering modes (full / degraded / source_only) | Implemented |
+| Per-build manifest (`build_manifest.json`) with artifact statuses | Implemented |
+| Unique output directory per build execution | Implemented |
+| Builder regression suite and automation review-cycle test | Implemented |
 | Illustration prompt generation for Gemini (manual handoff) | Implemented (manual step) |
 | Canva layout and final export | Manual handoff — not automated |
 
@@ -127,7 +131,7 @@ npm install
 npx playwright install chromium
 ```
 
-This enables `architecture.svg`, `infographic.png`, and `infographic.pdf` output. Without these tools, the pipeline still runs and produces the five core files.
+This enables `architecture.svg`, `infographic.png`, and `infographic.pdf` output. Without these tools, the pipeline still runs, writes the source files plus `build_manifest.json`, and reports `rendering_mode: "source_only"` with `missing_artifacts` and `dependency_hints` in the response.
 
 ---
 
@@ -144,31 +148,39 @@ Invoke-RestMethod `
   -Body $body
 ```
 
-The request takes 30–210 seconds to complete (most of that time is Ollama inference). A successful response looks like:
+The request takes 30–210 seconds to complete (most of that time is Ollama inference). A successful response with the rendering tools installed (full mode) looks like:
 
 ```json
 {
-  "status": "completed_with_warnings",
-  "folder": "J:\\...\\output\\rag-architecture-20261211-143022",
+  "status": "completed",
+  "execution_id": "3f2c1a90-6f9d-4f52-9d1e-2c7ba51f4083",
+  "folder": "J:\\...\\output\\rag-architecture-20261212-093018-4b68c0",
   "files": [
     "learning_content.json",
     "explanations.md",
     "architecture.mmd",
     "illustration_prompts.md",
-    "index.html"
+    "architecture.svg",
+    "index.html",
+    "infographic.png",
+    "infographic.pdf",
+    "build_manifest.json"
   ],
   "rendered": {
-    "architecture_svg": false,
-    "png_pdf": false
+    "architecture_svg": true,
+    "infographic_png": true,
+    "infographic_pdf": true
   },
-  "warnings": [
-    "mmdc not installed; source .mmd saved",
-    "Playwright not installed; open HTML and print to PDF"
-  ]
+  "warnings": [],
+  "missing_artifacts": [],
+  "dependency_hints": [],
+  "rendering_mode": "full"
 }
 ```
 
-With optional rendering tools installed, `architecture.svg`, `infographic.png`, and `infographic.pdf` are added to `files`, `rendered` values become `true`, and `warnings` is empty.
+The output folder name ends with a six-hex-character suffix derived from the build's UUID execution identifier, so two builds for the same topic in the same second never collide.
+
+Without the rendering tools, the same request completes in source-only mode: `status` becomes `"completed_with_warnings"`, `rendering_mode` is `"source_only"`, the three rendered artifacts are absent from `files`, and they are listed in `missing_artifacts` with matching `dependency_hints` and failed entries in `build_manifest.json`.
 
 After a successful run, open the output folder in Explorer. Open `index.html` in a browser to see the full 1600 × 900 px infographic.
 
@@ -192,6 +204,30 @@ Invoke-RestMethod `
 
 ---
 
+## Rendering Modes
+
+The builder (`local_builder.py`) classifies every build into one of three rendering modes. Classification is per artifact: `architecture.svg`, `infographic.png`, and `infographic.pdf` are each tracked as a separate success/failure outcome, so a build that renders a valid PNG but no PDF is never reported as complete.
+
+| Mode | Condition | Response `status` |
+|---|---|---|
+| `full` | SVG, PNG, and PDF all generated and validated non-empty | `completed` |
+| `degraded` | Some but not all of the three rendered artifacts are present | `completed_with_warnings` |
+| `source_only` | None of the three rendered artifacts could be produced | `completed_with_warnings` |
+
+Every build response carries the fields used to diagnose a degraded run:
+
+- `execution_id` — UUID identifying the build.
+- `rendered` — per-artifact booleans: `architecture_svg`, `infographic_png`, `infographic_pdf`.
+- `missing_artifacts` — rendered artifacts that were not produced (never the always-written source files).
+- `dependency_hints` — install/run suggestions for each class of missing artifact.
+- `rendering_mode` — one of `full`, `degraded`, `source_only`.
+
+Each build also writes `build_manifest.json` into its output folder. The manifest records the execution ID, topic, UTC generation timestamp, rendering mode, a per-artifact entry (`status`, `size_bytes`, `error`) for all eight artifacts, the warnings list, and an `errors` array listing every artifact whose entry is `failed`. A build is only reported as complete when the required artifacts actually exist on disk with non-zero size; a zero-byte rendered artifact is recorded as `failed`, not `ok`.
+
+The source files (`learning_content.json`, `explanations.md`, `architecture.mmd`, `illustration_prompts.md`, `index.html`) and `build_manifest.json` are written on every successful build regardless of mode.
+
+---
+
 ## Documentation Index
 
 | File | Description |
@@ -202,6 +238,7 @@ Invoke-RestMethod `
 | [03_INSTALLATION_AND_SETUP.md](03_INSTALLATION_AND_SETUP.md) | Full Windows setup guide — prerequisites, Python environment, Ollama installation, model pull, n8n startup, builder startup, port configuration, startup verification, and shutdown procedure |
 | [04_WORKFLOW_AND_API.md](04_WORKFLOW_AND_API.md) | Request structure, field reference, webhook configuration, validation logic, workflow node descriptions, Python builder API endpoints, Ollama integration, document generation details, output storage, and error responses |
 | [05_DOCUMENTATION_VALIDATION.md](05_DOCUMENTATION_VALIDATION.md) | Validation of all documentation (01–04 and this README) against source code — accuracy, Mermaid syntax, PowerShell commands, API endpoints, file paths, internal links, contradictions, security, and feature labelling |
+| [phase0/test_execution_report.md](phase0/test_execution_report.md) | Phase 0 corrections test report — dependency restoration, the three test-suite runs with verbatim logs, and full-mode build evidence |
 
 ---
 
@@ -267,7 +304,7 @@ Ollama inference on `qwen3:4b` can take 30–120 s on a consumer GPU and longer 
 
 ### SVG, PNG, or PDF not generated
 
-These files require optional tools. Install them with:
+These files require optional tools. Check the response fields first: `rendering_mode`, `missing_artifacts`, and `dependency_hints` name exactly which artifacts are absent and which tool to install; `build_manifest.json` in the output folder carries the per-artifact error strings. Install the tools with:
 
 ```powershell
 npm install
@@ -284,16 +321,19 @@ Without them the pipeline still completes. Open `index.html` in a browser and us
 
 ## Known Limitations
 
-1. **LLM output reliability.** Ollama may produce structurally valid JSON with shallow, hallucinated, or inaccurate content. No semantic validation is performed. Review generated content before teaching or publication.
+1. **LLM output reliability.** Ollama may produce structurally valid JSON with shallow, hallucinated, or inaccurate content. The builder validates structure strictly (types, required values, array shapes, nesting, and length caps) but performs no semantic validation. Review generated content before teaching or publication.
 2. **Single-request concurrency.** `http.server.HTTPServer` does not handle concurrent requests. A second request while one is in progress will queue and may time out.
 3. **LLM generation time.** At `temperature: 0.25`, `qwen3:4b` on a consumer GPU takes 30–120 s per request.
 4. **Mermaid diagram quality.** The LLM generates the Mermaid source. Complex or malformed diagrams fail to render; the raw `.mmd` source is preserved as a fallback.
 5. **Playwright requires ~300 MB.** The Chromium binary is large. If unavailable, use print-to-PDF from the browser.
-6. **No retry logic.** A malformed Ollama response requires re-triggering the entire workflow.
-7. **Windows path in `run_pipeline.py`.** `.agents/tasks/mvp-output-rendering/run_pipeline.py` contains hardcoded absolute Windows paths and is not portable.
-8. **Output is not version-controlled.** The `output/` directory is gitignored. Generated artefacts are local only.
-9. **Gemini and Canva steps are manual.** The pipeline does not produce final polished illustration images automatically.
-10. **No authentication.** The builder and n8n webhook are loopback-only and have no authentication. Do not expose these ports on a network interface.
+6. **No retry logic.** A malformed Ollama response requires re-triggering the entire workflow. Rendering subprocess failures are not retried either, but they degrade the build mode instead of failing it.
+7. **Dependency hints cannot distinguish a missing tool from a failing one.** When a rendered artifact is missing, the response appends an install hint even if the tool was found and crashed; the per-artifact error in `build_manifest.json` carries the real failure message.
+8. **SVG structural validation is byte-substring based.** `_validate_svg()` checks for `<svg` plus a closing or self-closing marker rather than performing a full XML parse; a truncated SVG containing a self-closing element can pass the builder gate (the test suite's XML parse is stricter).
+9. **Windows path in `run_pipeline.py`.** `.agents/tasks/mvp-output-rendering/run_pipeline.py` contains hardcoded absolute Windows paths and is not portable.
+10. **Output is not version-controlled.** The `output/` directory is gitignored. Generated artefacts are local only. A per-build `build_manifest.json` exists inside each folder, but there is no cross-request index of all builds.
+11. **Gemini and Canva steps are manual.** The pipeline does not produce final polished illustration images automatically.
+12. **No authentication.** The builder and n8n webhook are loopback-only and have no authentication. The builder's `/review/collect` and `/review/analyze` endpoints run the review automation scripts and default to dry-run mode unless `REVIEW_LIVE_MODE=1` is set; do not expose these ports on a network interface.
+13. **Endpoint smoke tests leave fixture output behind.** The regression suite seeds an artifacts fixture directory and writes real partial-output folders during failure-injection tests; repeated runs accumulate directories under `output/` and `automation/.artifacts/`.
 
 ---
 
@@ -308,7 +348,7 @@ The items below are out of scope for this MVP. They are recorded as candidate ne
 | Retry logic | Add a retry loop in n8n (or the builder) for Ollama failures and malformed JSON |
 | Concurrency | Replace `http.server.HTTPServer` with a multi-threaded or async server (e.g., FastAPI) for concurrent requests |
 | Prompt versioning | Move the Ollama prompt out of `workflow.json` and into a versioned file, with a mechanism to update the workflow without manual re-import |
-| Output manifest | Write a machine-readable index linking each request to its output folder, topic, model, and timestamp |
+| Output index | A per-build `build_manifest.json` now exists inside every output folder; add a cross-request index linking every build to its folder, topic, model, and timestamp |
 | Docker support | Containerise the Python builder and optionally n8n for reproducible setup on any OS |
 | Web UI | Add a minimal form-based frontend so non-developer users can submit topics without editing JSON |
 | Cloud deployment | Document a path to deploying the pipeline on a cloud VM or managed container service |

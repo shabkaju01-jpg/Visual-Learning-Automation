@@ -1,9 +1,9 @@
 # Visual Learning Automation Studio — Installation and Setup
 
-**Document version:** Stage 3 — Installation and Execution  
-**Branch:** master  
+**Document version:** Stage 3 — Installation and Execution, refreshed for Phase 0 corrections  
+**Branch:** phase/0-corrections  
 **OS target:** Windows 10 / 11 (PowerShell)  
-**Authored:** 2026-12-11
+**Authored:** 2026-12-11; refreshed 2026-12-12
 
 ---
 
@@ -116,7 +116,7 @@ If you prefer not to use a virtual environment, run `python local_builder.py` di
 There are no external Python dependencies. `local_builder.py` imports only standard-library modules:
 
 ```
-http.server   pathlib   datetime   json   re   html   subprocess   shutil
+http.server   pathlib   datetime   json   re   html   subprocess   shutil   uuid   os
 ```
 
 No `pip install` step is required.
@@ -137,10 +137,10 @@ cd "j:\Android\GenAI\ShabKaju\Visual-Learning-Automation-Studio-MVP"
 npm install
 ```
 
-> **Example output (not verified):**
-> ```
-> added 312 packages, and audited 313 packages in 42s
-> found 0 vulnerabilities
+> **Observed output (Phase 0 corrections run, see `docs/phase0/test_execution_report.md`):**
+> ```text
+> npm install --no-audit --no-fund
+> installed @mermaid-js/mermaid-cli 12.2.0 and playwright 1.66.0 (24 packages)
 > ```
 
 After `npm install`, install the Playwright Chromium browser:
@@ -149,16 +149,19 @@ After `npm install`, install the Playwright Chromium browser:
 npx playwright install chromium
 ```
 
-> **Example output (not verified):**
-> ```
-> Downloading Chromium 128.0.6613.18 (playwright build v1140)...
-> ...
-> Chromium 128.0.6613.18 (playwright build v1140) downloaded to C:\Users\<user>\AppData\Local\ms-playwright\chromium-1140
+> **Observed output (Phase 0 corrections run):**
+> ```text
+> Chromium 160.0.8195.19 (playwright build v1259) downloaded to
+> C:\Users\<user>\AppData\Local\ms-playwright\chromium-1259
+> Chromium Headless Shell 160.0.8195.19 downloaded to
+> C:\Users\<user>\AppData\Local\ms-playwright\chromium_headless_shell-1259
 > ```
 
 The Chromium download is approximately 300 MB.
 
-**Without these tools:** `local_builder.py` still runs fully. The pipeline produces `learning_content.json`, `explanations.md`, `architecture.mmd`, `illustration_prompts.md`, and `index.html`. The `architecture.svg`, `infographic.png`, and `infographic.pdf` files are skipped, and the response will include warnings listing what was not rendered.
+**If rendering still fails after installation**, check for a corrupt browser cache. During the Phase 0 dependency restoration, both Playwright browser caches were missing `icudtl.dat`, and every Chromium launch failed with `Invalid file descriptor to ICU data received`. The fix was to delete the affected directories (`%LOCALAPPDATA%\ms-playwright\chromium-*` and `chromium_headless_shell-*`) and re-run `npx playwright install chromium`; the Puppeteer Chrome cache under `%USERPROFILE%\.cache\puppeteer\chrome\` may need the same treatment (`npx puppeteer browsers install chrome` restores it). For SVG rendering, `local_builder.py` pins `PUPPETEER_EXECUTABLE_PATH` to the newest Playwright Chromium when the variable is unset, so mmdc works even when Puppeteer's own Chrome cannot launch; set `PUPPETEER_EXECUTABLE_PATH` yourself only if you need to override that.
+
+**Without these tools:** `local_builder.py` still runs fully. The pipeline writes `learning_content.json`, `explanations.md`, `architecture.mmd`, `illustration_prompts.md`, `index.html`, and `build_manifest.json`. The response reports `rendering_mode: "source_only"`, lists `architecture.svg`, `infographic.png`, and `infographic.pdf` in `missing_artifacts` with matching `dependency_hints`, and records those artifacts as `failed` entries in the build manifest. The status is `completed_with_warnings`, never `completed`.
 
 #### Optional: global Mermaid CLI
 
@@ -170,7 +173,7 @@ mmdc --version
 # Example output (not verified): 12.2.0
 ```
 
-`local_builder.py` checks for a global `mmdc` first, then falls back to the local `node_modules/.bin/mmdc.cmd`, then to `npx mmdc`. All three paths work.
+`local_builder.py` prefers the project-local `node_modules/.bin/mmdc.cmd`, then falls back to a global `mmdc`, then to `npx mmdc`. All three paths work.
 
 ---
 
@@ -322,7 +325,7 @@ If you prefer not to use a terminal, double-click `start_builder.bat` in File Ex
 
 ### Output directory
 
-On startup, the builder creates the `output/` directory next to `local_builder.py` if it does not already exist. Each request creates a subdirectory named `<topic-slug>-<YYYYMMDD-HHMMSS>/`.
+On startup, the builder creates the `output/` directory next to `local_builder.py` if it does not already exist. Each request creates a subdirectory named `<topic-slug>-<YYYYMMDD-HHMMSS>-<hex6>/`, where the six hex characters come from the build's UUID execution ID, so two builds for the same topic never share a folder. Each build also writes `build_manifest.json` inside its folder describing every artifact it produced.
 
 The `output/` directory is listed in `.gitignore` and is not tracked by git.
 
@@ -439,22 +442,30 @@ Invoke-RestMethod `
   -Body $body
 ```
 
-> **Example of a successful response (not verified):**
-> ```
-> status   : completed
-> folder   : J:\...\output\rag-architecture-20261211-143022
-> files    : {learning_content.json, explanations.md, architecture.mmd, illustration_prompts.md, index.html}
-> rendered : @{architecture_svg=False; png_pdf=False}
-> warnings : {mmdc not installed; source .mmd saved, Playwright not installed; open HTML and print to PDF}
+> **Example of a source-only response (rendering tools not installed):**
+> ```text
+> status            : completed_with_warnings
+> execution_id      : 3f2c1a90-6f9d-4f52-9d1e-2c7ba51f4083
+> folder            : J:\...\output\rag-architecture-20261212-093018-4b68c0
+> files             : {learning_content.json, explanations.md, architecture.mmd, illustration_prompts.md, index.html, build_manifest.json}
+> rendered          : @{architecture_svg=False; infographic_png=False; infographic_pdf=False}
+> warnings          : {mmdc not found — SVG not generated; source .mmd saved, Playwright not installed — PNG/PDF not generated; open HTML and print to PDF}
+> missing_artifacts : {architecture.svg, infographic.png, infographic.pdf}
+> dependency_hints  : {mmdc not found — run: npm install ..., Playwright not installed — run: npm install && npx playwright install chromium}
+> rendering_mode     : source_only
 > ```
 >
-> **Example with optional renderers installed (not verified):**
-> ```
-> status   : completed
-> folder   : J:\...\output\rag-architecture-20261211-143055
-> files    : {learning_content.json, explanations.md, architecture.mmd, illustration_prompts.md, architecture.svg, index.html, infographic.png, infographic.pdf}
-> rendered : @{architecture_svg=True; png_pdf=True}
-> warnings : {}
+> **Example of a full-mode response (rendering tools installed), as observed during the Phase 0 regression run:**
+> ```text
+> status            : completed
+> execution_id      : 7d21e4c0-1b8f-4a3e-9c57-0f4d2a91b3e6
+> folder            : J:\...\output\regression-test-topic-20261212-093018-4b68c0
+> files             : {learning_content.json, explanations.md, architecture.mmd, illustration_prompts.md, index.html, architecture.svg, infographic.png, infographic.pdf, build_manifest.json}
+> rendered          : @{architecture_svg=True; infographic_png=True; infographic_pdf=True}
+> warnings          : {}
+> missing_artifacts : {}
+> dependency_hints  : {}
+> rendering_mode     : full
 > ```
 
 > **Note on timing:** The request takes 30–210 seconds to complete, depending on the model and hardware. This is normal. The n8n node has a 300-second timeout; Ollama inference at `temperature: 0.25` on `qwen3:4b` typically completes within 120 seconds on a mid-range GPU.
@@ -468,38 +479,52 @@ Get-ChildItem ".\output" | Sort-Object LastWriteTime | Select-Object -Last 1
 Get-ChildItem (Get-ChildItem ".\output" | Sort-Object LastWriteTime | Select-Object -Last 1 -ExpandProperty FullName)
 ```
 
-> **Example output (not verified):**
-> ```
->     Directory: J:\...\output\rag-architecture-20261211-143022
+> **Observed output (full-mode build from the Phase 0 regression run):**
+> ```text
+>     Directory: J:\...\output\regression-test-topic-20261212-093018-4b68c0
 >
 > Mode                LastWriteTime         Length Name
 > ----                -------------         ------
-> d----          11/12/2026  2:30 PM                assets
-> -a---          11/12/2026  2:30 PM          12048 explanations.md
-> -a---          11/12/2026  2:30 PM          98312 index.html
-> -a---          11/12/2026  2:30 PM          12544 illustration_prompts.md
-> -a---          11/12/2026  2:30 PM          15200 learning_content.json
-> -a---          11/12/2026  2:30 PM            843 architecture.mmd
+> d----               ...                          assets
+> -a---               ...                  19 architecture.mmd
+> -a---               ...              196116 architecture.svg
+> -a---               ...                1198 build_manifest.json
+> -a---               ...                 418 explanations.md
+> -a---               ...                  75 illustration_prompts.md
+> -a---               ...                3188 index.html
+> -a---               ...               81145 infographic.pdf
+> -a---               ...              198956 infographic.png
+> -a---               ...                 894 learning_content.json
 > ```
 
-### Step 6 — Run the automated test suite
+A degraded or source-only build shows the same listing minus the rendered files (`architecture.svg`, `infographic.png`, `infographic.pdf`); the build manifest records those artifacts as `failed` entries with error strings.
 
-The test suite (`test_outputs.py`) validates the most recent output folder. Run it after a successful pipeline execution:
+### Step 6 — Run the automated test suites
+
+Two suites validate the builder; run them from the project root with the builder running on port 8765. On the Phase 0 machine the working interpreter was `py -3.11` (the default `py` target had a broken stdlib install); use whichever interpreter runs `local_builder.py` successfully:
 
 ```powershell
-python test_outputs.py
+py -3.11 test_outputs.py     # output artifact suite
+py -3.11 test_regression.py  # builder endpoint and validation regression suite
 ```
 
-> **Example output (not verified):**
-> ```
-> .........
-> ----------------------------------------------------------------------
-> Ran 9 tests in 2.543s
->
-> OK
+> **Observed output (Phase 0 corrections run):**
+> ```text
+> Ran 22 tests in 10.399s   # test_outputs.py — OK, 0 failures, 0 skips
+> Ran 33 tests in 77.197s   # test_regression.py — OK, 0 failures, 0 skips
 > ```
 
-Tests that require optional renderers (SVG, PNG, PDF) are automatically skipped if those files are absent, not failed.
+The output suite performs a fresh in-process build and validates every artifact type, the build manifest, the unique folder naming, and the degraded/source-only contracts (forced by patching the tool resolvers, so they assert deterministically on any machine). The regression suite exercises the live HTTP endpoints: `/health`, `/build` (success shape, validation 400s with `details`, unique output folders), and the `/review/collect` and `/review/analyze` smoke contracts.
+
+The development-review automation also has an end-to-end cycle test:
+
+```powershell
+py -3.11 automation\tests\test_full_cycle.py
+```
+
+> **Observed output (Phase 0 corrections run):** `Results: 18 PASS, 0 FAIL — CYCLE TEST: ALL PASSED`.
+
+Verbatim logs for all three runs are preserved in `.agents/tasks/phase0-corrections/` and summarised in `docs/phase0/test_execution_report.md`.
 
 ---
 
