@@ -3,7 +3,8 @@
 **Project:** Visual Learning Automation Studio (VLAS)  
 **Phase:** 1 — Gemini Image Generation  
 **Covers:** Waves 3–5 (Implementation, Integration, Testing)  
-**Date:** 2025-07
+**Date:** 2025-07  
+**Revision:** 2 — addresses design review findings F-01 through F-15
 
 ---
 
@@ -34,9 +35,31 @@ Deliverable: `image_generation/exceptions.py`
 
 ---
 
-**Step 2 — `image_generation/config.py`**
+**Step 2 — `image_generation/constants.py`**
 
-Create the file. Define `ImageGenerationConfig` as a frozen dataclass. Implement `get_config()` with the env-var reading and validation logic from the design. Apply the allowlist guards for model, image_size, and aspect_ratio. Cache the result in a module-level variable so repeated calls return the same instance.
+Create the file. Define the three acceptance-tested log message strings as named module-level constants:
+
+```python
+MSG_NO_API_KEY = (
+    "Image generation disabled: GEMINI_API_KEY environment variable is not set"
+)
+MSG_BILLING_REQUIRED = (
+    "Image generation not available: Gemini API requires a paid tier"
+)
+MSG_DEPENDENCY_MISSING = (
+    "google-genai package not installed — run: pip install google-genai"
+)
+```
+
+No imports, no other logic. These strings are interface contracts tested by acceptance criteria. Any change to the wording breaks acceptance tests.
+
+Deliverable: `image_generation/constants.py`
+
+---
+
+**Step 3 — `image_generation/config.py`**
+
+Create the file. Define `ImageGenerationConfig` as a frozen dataclass. Implement `get_config()` with the env-var reading and validation logic from the design. Apply the allowlist guards for `model`, `image_size`, and `aspect_ratio`. After individual field validation, apply the 8K/model cross-validation: if `image_size == "8K"` and `model != "gemini-nano-banana-3"`, log a WARNING and reset `image_size` to `"4K"`. Cache the result in a module-level variable so repeated calls return the same instance. Include `total_timeout_secs` field (env `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS`, default 300).
 
 Imports: `os`, `dataclasses`, `logging`, `functools`.
 
@@ -44,7 +67,7 @@ Deliverable: `image_generation/config.py`
 
 ---
 
-**Step 3 — `image_generation/providers/base.py`**
+**Step 4 — `image_generation/providers/base.py`**
 
 Create the file. Define `ImageGenerationProvider` as a `typing.Protocol` with `runtime_checkable`. Declare `generate(self, prompt: str, index: int) -> bytes` and the `provider_name` property. Add the full docstring from the design.
 
@@ -54,9 +77,9 @@ Deliverable: `image_generation/providers/base.py`
 
 ---
 
-**Step 4 — `image_generation/providers/null_provider.py`**
+**Step 5 — `image_generation/providers/null_provider.py`**
 
-Create the file. Implement `NullImageProvider`. `generate` always raises `ImageGenerationError("Image generation is disabled")`. `provider_name` returns `"null"`.
+Create the file. Implement `NullImageProvider`. `generate` always raises `ImageGenerationError("Image generation is disabled")`. `provider_name` returns `"null"`. Add a module docstring explaining that this provider exists for type-uniform references in tests; the service does not construct it in the normal `"none"` / absent short-circuit path.
 
 Imports: `image_generation.exceptions`.
 
@@ -64,7 +87,7 @@ Deliverable: `image_generation/providers/null_provider.py`
 
 ---
 
-**Step 5 — `image_generation/providers/manual.py`**
+**Step 6 — `image_generation/providers/manual.py`**
 
 Create the file. Implement `ManualImageProvider` with:
 - Constructor: accepts `images: list[str]`. Decodes each with `base64.b64decode`. Raises `ManualImageError` on malformed input.
@@ -77,22 +100,35 @@ Deliverable: `image_generation/providers/manual.py`
 
 ---
 
-**Step 6 — `image_generation/providers/gemini.py`**
+**Step 7 — `image_generation/providers/gemini.py`**
 
 Create the file. Implement `GeminiImageProvider` with:
-- Constructor: lazy `from google import genai` import; raises `GeminiDependencyError` on `ImportError`; constructs `genai.Client(api_key=config.api_key)`.
-- `generate`: calls `self._client.interactions.create(...)`, decodes `interaction.output_image.data`, maps SDK exceptions to domain exceptions per the error mapping table in the design.
+
+- Constructor:
+  - **No `google.genai` import at module level.** The import must be inside `__init__` only. Any module-level import breaks the lazy protection.
+  - Lazy `from google import genai` import; raises `GeminiDependencyError` on `ImportError`.
+  - Constructs client with `genai.Client(api_key=config.api_key)`. Includes `TypeError` fallback as specified in the design.
+  - If secondary construction fails, wraps exception in `GeminiDependencyError`.
+
+- `generate`:
+  - Calls `self._client.interactions.create(...)`.
+  - Explicitly checks `interaction.output_image is None or interaction.output_image.data is None` and raises `GeminiAPIError` with message `"API returned no image data (model may have refused the prompt)"` if true.
+  - Decodes `interaction.output_image.data` with `base64.b64decode` and returns bytes.
+  - Maps all SDK/HTTP exceptions using status-code and message-string inspection as specified in the design. **Do not import `google.api_core` or `google.api_core.exceptions` anywhere in this file.** `google-cloud-core` is not a dependency.
+
 - `provider_name`: returns `"gemini"`.
 
-Imports: `base64`, `logging`, `image_generation.config`, `image_generation.exceptions`. The `google.genai` import is deferred to `__init__`.
+Imports: `base64`, `logging`, `image_generation.config`, `image_generation.exceptions`, `image_generation.constants`. The `google.genai` import is deferred to `__init__`.
 
 Deliverable: `image_generation/providers/gemini.py`
 
 ---
 
-**Step 7 — `image_generation/validation.py`**
+**Step 8 — `image_generation/validation.py`**
 
-Create the file. Implement `ImageValidationService` with a single class method `validate(cls, data: bytes) -> None`. Implement the three checks (magic bytes, minimum size, minimum dimensions) using pure-Python header parsing with no external library. Dimension parsing failure is treated as a warning (not an error).
+Create the file. Implement `ImageValidationService` with a single class method `validate(cls, data: bytes) -> None`. Implement the three checks (magic bytes, minimum size, minimum dimensions).
+
+Dimension parsing **must not use `imghdr`** — that module was removed in Python 3.13. Use pure-Python JPEG SOF marker scanning (markers `0xFFC0` and `0xFFC2`) and PNG IHDR byte parsing (bytes 16–23). Dimension extraction failure (malformed header) is treated as a warning, not an error.
 
 Imports: `logging`, `image_generation.exceptions`.
 
@@ -100,9 +136,9 @@ Deliverable: `image_generation/validation.py`
 
 ---
 
-**Step 8 — `image_generation/metadata.py`**
+**Step 9 — `image_generation/metadata.py`**
 
-Create the file. Implement `ImageMetadataRepository` with `__init__(self, folder: Path)` and `record(self, mode: str, model: str | None, results: list[dict]) -> dict | None`. Use atomic write (write-then-rename). Catch and log `OSError` without re-raising.
+Create the file. Implement `ImageMetadataRepository` with `__init__(self, folder: Path)` and `record(self, mode: str, model: str | None, results: list[dict]) -> dict | None`. Use atomic write (write-then-rename). Catch and log `OSError` without re-raising. **Return the assembled dict** (not `None`) on success so the service can embed it in `build_manifest.json`.
 
 Imports: `json`, `logging`, `pathlib`, `datetime`, `image_generation.exceptions`.
 
@@ -110,23 +146,24 @@ Deliverable: `image_generation/metadata.py`
 
 ---
 
-**Step 9 — `image_generation/service.py`**
+**Step 10 — `image_generation/service.py`**
 
 Create the file. Implement `ImageGenerationService` with:
 - `__init__(self, config=None)`.
-- `run(self, request: dict, folder: Path) -> dict`.
-- `_make_provider(self, request: dict)` — provider selection logic.
+- `run(self, request: dict, folder: Path) -> dict` — includes total-budget guard using `time.monotonic()` and `config.total_timeout_secs`. Records remaining images as `status: "failed"`, `reason: "generation_budget_exceeded"` when budget is exceeded.
+- `_make_provider(self, request: dict)` — provider selection logic. Short-circuit for `None`/`"none"` returns immediately **without constructing any provider object**. Catches `GeminiDependencyError` from `GeminiImageProvider.__init__`.
 - `_call_with_retry(self, provider, prompt: str, index: int) -> bytes` — retry loop with exponential backoff.
+- `GeminiBillingError` caught in the per-image loop aborts all remaining images, logs `constants.MSG_BILLING_REQUIRED`, and returns early.
+- Explicit assignment: `manifest_data = ImageMetadataRepository(folder).record(mode, model_id, results)` — `manifest_data` may be `None` on disk failure; handled by conditional inclusion in return dict.
+- Uses `constants.MSG_NO_API_KEY` and `constants.MSG_BILLING_REQUIRED` from `image_generation.constants` for all acceptance-tested log messages.
 
-Fully implements the per-image loop, mode determination, and billing-error short-circuit from the design.
-
-Imports: `time`, `logging`, `pathlib`, `image_generation.config`, `image_generation.exceptions`, `image_generation.validation`, `image_generation.metadata`, `image_generation.providers.*`.
+Imports: `time`, `logging`, `pathlib`, `image_generation.config`, `image_generation.constants`, `image_generation.exceptions`, `image_generation.validation`, `image_generation.metadata`, `image_generation.providers.*`.
 
 Deliverable: `image_generation/service.py`
 
 ---
 
-**Step 10 — Package `__init__.py` files**
+**Step 11 — Package `__init__.py` files**
 
 Create `image_generation/__init__.py` with:
 ```python
@@ -144,13 +181,15 @@ __all__ = ["ImageGenerationProvider", "GeminiImageProvider",
            "ManualImageProvider", "NullImageProvider"]
 ```
 
+This `__init__.py` imports `gemini.py` at package-import time. Because `gemini.py` has no `google.genai` import at module level (only inside `__init__`), this is safe. Verify by importing the package with `google-genai` uninstalled and confirming no `ImportError`.
+
 Deliverable: `image_generation/__init__.py`, `image_generation/providers/__init__.py`
 
 ---
 
 ### Wave 4 — VLAS Integration
 
-**Step 11 — `validate_request()` extension in `local_builder.py`**
+**Step 12 — `validate_request()` extension in `local_builder.py`**
 
 Add the `image_provider` and `manual_images` validation block to the existing `validate_request()` function, as specified in the design. The block is appended after the existing `illustration_prompts` validation. No existing validation code is modified.
 
@@ -158,17 +197,17 @@ Deliverable: updated `local_builder.py` (`validate_request` function only)
 
 ---
 
-**Step 12 — `build()` integration point in `local_builder.py`**
+**Step 13 — `build()` integration point in `local_builder.py`**
 
-Add the image generation call block to `build()`, placed after the Mermaid SVG block and before the `make_html()` call. Add the `image_generation` key to the manifest dict when `image_result["manifest_data"]` is present. Add `image_generation_mode` to `r` when present.
+Add the image generation call block to `build()`, placed after the Mermaid SVG block and before the `make_html()` call. Add `image_generation_mode` and `image_generation_reason` to `r` when present in `image_result`. Add `image_generation` key to the manifest dict when `image_result["manifest_data"]` is not `None`.
 
 Deliverable: updated `local_builder.py` (`build` function only)
 
 ---
 
-**Step 13 — `make_html()` changes in `local_builder.py`**
+**Step 14 — `make_html()` changes in `local_builder.py`**
 
-Add the `image_filenames` parameter (default `None`) to `make_html()`. Implement `_render_illustration()` as a module-level helper. Replace the `imgs` string assembly with the new helper call. Update the `make_html()` call site in `build()` to pass `image_result.get("image_filenames") if image_result else None`.
+Add the `image_filenames: list[str] | None = None` parameter to `make_html()`. Implement `_render_illustration()` as a module-level helper. The helper's docstring must include the sentence: "If no matching filename is found in `image_filenames`, the text-prompt card fallback is used. This is correct and expected behaviour for partially-failed runs." Replace the `imgs` string assembly with the new helper call. Update the `make_html()` call site in `build()` to pass `image_result.get("image_filenames") if image_result else None`.
 
 Deliverable: updated `local_builder.py` (`make_html` function and `_render_illustration` helper)
 
@@ -176,7 +215,7 @@ Deliverable: updated `local_builder.py` (`make_html` function and `_render_illus
 
 ### Wave 5 — Testing
 
-**Step 14 — Unit tests for `exceptions.py` and `config.py`**
+**Step 15 — Unit tests for `constants.py` and `config.py`**
 
 Create `tests/phase1/test_config.py`. Test:
 - Default values when no env vars are set.
@@ -184,6 +223,9 @@ Create `tests/phase1/test_config.py`. Test:
 - Invalid `model` / `image_size` / `aspect_ratio` values fall back to defaults.
 - API key read correctly; empty string treated as `None`.
 - `get_config()` returns the same instance on repeated calls.
+- Cross-validation: `GEMINI_IMAGE_SIZE=8K` + `GEMINI_IMAGE_MODEL=gemini-3.1-flash-lite-image` → `image_size` reset to `"4K"` with a warning.
+- `GEMINI_IMAGE_SIZE=8K` + `GEMINI_IMAGE_MODEL=gemini-nano-banana-3` → `image_size` stays `"8K"` (valid combo).
+- `constants.MSG_NO_API_KEY` and `constants.MSG_BILLING_REQUIRED` are non-empty strings (smoke test that the constants file exists and is importable without `google-genai` installed).
 
 No external dependencies. Use `unittest.mock.patch.dict(os.environ, ...)`.
 
@@ -191,7 +233,7 @@ Deliverable: `tests/phase1/test_config.py`
 
 ---
 
-**Step 15 — Unit tests for `validation.py`**
+**Step 16 — Unit tests for `validation.py`**
 
 Create `tests/phase1/test_validation.py`. Test:
 - Valid JPEG bytes pass.
@@ -200,6 +242,7 @@ Create `tests/phase1/test_validation.py`. Test:
 - Bytes shorter than 4096 fail.
 - JPEG/PNG with header indicating dimensions < 128 fail.
 - Dimension extraction failure (truncated header) produces a warning, not an error.
+- Confirm `imghdr` is not imported anywhere in `validation.py` (search the source text).
 
 Use hand-crafted byte strings; no real images required.
 
@@ -207,13 +250,13 @@ Deliverable: `tests/phase1/test_validation.py`
 
 ---
 
-**Step 16 — Unit tests for `metadata.py`**
+**Step 17 — Unit tests for `metadata.py`**
 
 Create `tests/phase1/test_metadata.py`. Test:
 - `record` writes `image_generation_metadata.json` with correct content.
-- Atomic write: temp file is cleaned up.
+- Atomic write: temp file is cleaned up after rename.
 - `OSError` on write is caught and returns `None`.
-- Returned dict matches what was written to disk.
+- Returned dict matches what was written to disk (verify they are equal, not just the return value).
 
 Use `pytest tmp_path` fixture.
 
@@ -221,7 +264,7 @@ Deliverable: `tests/phase1/test_metadata.py`
 
 ---
 
-**Step 17 — Unit tests for `ManualImageProvider`**
+**Step 18 — Unit tests for `ManualImageProvider`**
 
 Create `tests/phase1/test_manual_provider.py`. Test:
 - Valid base64 JPEG bytes: constructor succeeds, `generate(1)` returns bytes.
@@ -233,7 +276,7 @@ Deliverable: `tests/phase1/test_manual_provider.py`
 
 ---
 
-**Step 18 — Unit tests for `NullImageProvider`**
+**Step 19 — Unit tests for `NullImageProvider`**
 
 Create `tests/phase1/test_null_provider.py`. Test:
 - `generate` raises `ImageGenerationError`.
@@ -243,37 +286,42 @@ Deliverable: `tests/phase1/test_null_provider.py`
 
 ---
 
-**Step 19 — Unit tests for `GeminiImageProvider` with mocks**
+**Step 20 — Unit tests for `GeminiImageProvider` with mocks**
 
-Create `tests/phase1/test_gemini_provider.py`. Test (all mocked):
-- Successful generate: mock SDK returns a response with `output_image.data`; provider returns decoded bytes.
+Create `tests/phase1/test_gemini_provider.py`. Test (all mocked — no real `google-genai` calls):
+
+- Successful generate: mock SDK returns a response with `output_image.data` set; provider returns decoded bytes.
+- `interaction.output_image` is `None`: raises `GeminiAPIError` with message containing `"no image data"`.
+- `interaction.output_image.data` is `None`: same as above.
 - `ImportError` on `google-genai` import raises `GeminiDependencyError`.
-- SDK raises `PermissionDenied` with `"billing"` text → `GeminiBillingError`.
-- SDK raises `PermissionDenied` without billing text → `GeminiAuthError`.
-- SDK raises `ResourceExhausted` → `GeminiRateLimitError`.
-- SDK raises `DeadlineExceeded` → `GeminiTimeoutError`.
+- SDK raises exception with `status_code=403` and `"billing"` in message → `GeminiBillingError`.
+- SDK raises exception with `status_code=403` without billing text → `GeminiAuthError`.
+- SDK raises exception with `status_code=429` without billing text → `GeminiRateLimitError`.
+- SDK raises exception with `"timeout"` in message → `GeminiTimeoutError`.
 - SDK raises unknown exception → `GeminiAPIError`.
-- API key is never logged or included in exception messages.
+- API key is never logged or included in exception messages (assert `config.api_key` does not appear in any log output or exception string).
+- Verify that `google.api_core` is never imported by `gemini.py` (inspect `sys.modules` before and after provider construction with mocked SDK).
 
-Use `unittest.mock.patch` for `google.genai`.
+Use `unittest.mock.patch` for the `google.genai` lazy import.
 
 Deliverable: `tests/phase1/test_gemini_provider.py`
 
 ---
 
-**Step 20 — Unit tests for `ImageGenerationService`**
+**Step 21 — Unit tests for `ImageGenerationService`**
 
 Create `tests/phase1/test_service.py`. Test (all mocked):
-- `image_provider=None` returns mode omitted, empty filenames.
-- `image_provider="none"` returns mode omitted, empty filenames.
-- `image_provider="gemini"`, no API key: returns `mode="skipped"`, `reason="no_api_key"`.
-- `image_provider="gemini"`, mock provider succeeds for all prompts: mode `"gemini"`, correct filenames.
-- `image_provider="gemini"`, first call returns `GeminiBillingError`: all images skipped, mode `"skipped"`.
+- `image_provider=None` returns dict without `image_generation_mode` key, empty `image_filenames`.
+- `image_provider="none"` returns dict without `image_generation_mode` key, empty `image_filenames`.
+- `image_provider="gemini"`, no API key: returns `mode="skipped"`, `reason="no_api_key"`; log contains `constants.MSG_NO_API_KEY`.
+- `image_provider="gemini"`, mock provider succeeds for all prompts: mode `"gemini"`, correct filenames in return and on disk.
+- `image_provider="gemini"`, first call returns `GeminiBillingError`: all images skipped, mode `"skipped"`, reason `"api_billing_required"`; log contains `constants.MSG_BILLING_REQUIRED`.
 - `image_provider="gemini"`, first call succeeds, second fails: mode `"partial"`.
 - `image_provider="manual"`, valid images: mode `"manual"`, correct filenames.
 - Retry: `GeminiRateLimitError` on attempt 1, success on attempt 2 → mode `"gemini"`, single image.
 - Retry exhausted: 3 `GeminiRateLimitError`s → image `"failed"`.
-- `rendering_mode` is not modified by any service call (checked via returned dict keys).
+- Budget exceeded: mock provider sleeps long enough to trigger `total_timeout_secs`; remaining images recorded as `"failed"` with `reason: "generation_budget_exceeded"`.
+- `rendering_mode` is not modified by any service call (checked: the returned dict contains no `rendering_mode` key).
 
 Use `pytest tmp_path` for the folder argument.
 
@@ -281,14 +329,14 @@ Deliverable: `tests/phase1/test_service.py`
 
 ---
 
-**Step 21 — Integration test for `local_builder.py` with image generation**
+**Step 22 — Integration test for `local_builder.py` with image generation**
 
 Create `tests/phase1/test_builder_image_integration.py`. Sends HTTP POST to `/build` with a mock `ImageGenerationService` patched in. Test:
 - Request with no `image_provider`: response identical to Phase 0 (no `image_generation_mode` key, no `image_generation` in manifest).
 - Request with `image_provider="none"`: same as above.
 - Request with `image_provider="gemini"` + mock success: `image_generation_mode="gemini"` in response, filenames in `files`, `image_generation` key in manifest.
 - Request with `image_provider="manual"` + valid base64: same structure, mode `"manual"`.
-- Request with `image_provider="gemini"` + mock billing error: mode `"skipped"`, `rendering_mode` unchanged.
+- Request with `image_provider="gemini"` + mock billing error: mode `"skipped"`, `reason="api_billing_required"` in response, `rendering_mode` unchanged.
 - Request with invalid `image_provider` value: 400 response with validation error.
 - Request with `image_provider="manual"` and no `manual_images`: 400 response.
 
@@ -296,7 +344,7 @@ Deliverable: `tests/phase1/test_builder_image_integration.py`
 
 ---
 
-**Step 22 — Smoke test script (not automated CI)**
+**Step 23 — Smoke test script (not automated CI)**
 
 Create `tests/phase1/smoke_gemini.py`. A standalone script that:
 1. Reads `GEMINI_API_KEY` from the environment; exits with an informative message if absent.
@@ -312,7 +360,7 @@ Deliverable: `tests/phase1/smoke_gemini.py`
 
 ---
 
-**Step 23 — Regression validation**
+**Step 24 — Regression validation**
 
 Run all three test suites to confirm no regressions:
 ```
@@ -321,7 +369,7 @@ python -m pytest test_regression.py -v
 python automation/tests/test_full_cycle.py
 ```
 
-All must pass. Fix any failures before proceeding to Wave 6.
+All must pass with zero failures and zero errors. Fix any failures before proceeding to Wave 6.
 
 Deliverable: passing test output (evidence in test_execution_report.md, Wave 6)
 
@@ -336,4 +384,4 @@ Add `google-genai` to `requirements.txt` (or create it if absent) as an optional
 google-genai>=1.0.0
 ```
 
-It must NOT be listed as a hard dependency that breaks the install when absent; the package is imported lazily.
+It must NOT be listed as a hard dependency that breaks the install when absent; the package is imported lazily. The `google-cloud-core` and `google-api-core` packages must NOT be added — exception mapping in `gemini.py` uses status codes and message strings, not `google.api_core` class instances.

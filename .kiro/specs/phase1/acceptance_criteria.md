@@ -2,7 +2,8 @@
 
 **Project:** Visual Learning Automation Studio (VLAS)  
 **Phase:** 1 — Gemini Image Generation  
-**Date:** 2025-07
+**Date:** 2025-07  
+**Revision:** 2 — addresses design review findings F-01 through F-15
 
 Phase 1 is DONE when every criterion below is met. Each criterion is independently verifiable.
 
@@ -27,19 +28,20 @@ Phase 1 is DONE when every criterion below is met. Each criterion is independent
 
 ## AC-2 — Free-tier restricted: graceful fallback with clear message
 
-**Precondition:** `GEMINI_API_KEY` is set to a valid key for a free-tier account (no billing enabled). The API will return a billing-related `429` or `PERMISSION_DENIED` error.
+**Precondition:** `GEMINI_API_KEY` is set to a valid key for a free-tier account (no billing enabled). The API will return a billing-related error.
 
 **Test action:** POST `/build` with a standard content payload and `"image_provider": "gemini"`.
 
 **Expected results:**
 1. HTTP response is 200 (no server error).
 2. Response JSON contains `"image_generation_mode": "skipped"`.
-3. Response `files` list contains no `illustration_` entries.
-4. `build_manifest.json` exists, contains `"image_generation"` with `"mode": "skipped"` and all image entries having `"status": "skipped"` and `"reason": "api_billing_required"`.
-5. Application logs contain the message: `"Image generation not available: Gemini API requires a paid tier"` (exact substring match).
-6. `image_generation_metadata.json` exists in the output folder.
-7. `index.html` is generated and contains no broken `<img>` tags — illustration sections render as text-prompt cards.
-8. `rendering_mode` in the response is not changed from what it would have been without image generation (i.e., `"full"` if SVG/PNG/PDF succeeded, `"degraded"` if any core artifact failed — image failure does not influence this value).
+3. Response JSON contains `"image_generation_reason": "api_billing_required"`.
+4. Response `files` list contains no `illustration_` entries.
+5. `build_manifest.json` exists, contains `"image_generation"` with `"mode": "skipped"` and all image entries having `"status": "skipped"` and `"reason": "api_billing_required"`.
+6. Application logs contain the exact substring: `"Image generation not available: Gemini API requires a paid tier"` (defined in `image_generation.constants.MSG_BILLING_REQUIRED`).
+7. `image_generation_metadata.json` exists in the output folder.
+8. `index.html` is generated and contains no broken `<img>` tags — illustration sections render as text-prompt cards.
+9. `rendering_mode` in the response is not changed from what it would have been without image generation (i.e., `"full"` if SVG/PNG/PDF succeeded, `"degraded"` if any core artifact failed).
 
 ---
 
@@ -51,7 +53,7 @@ Phase 1 is DONE when every criterion below is met. Each criterion is independent
 
 **Expected results:**
 1. HTTP response is 200.
-2. Response JSON is structurally identical to a Phase 0 response — no `image_generation_mode` key is present.
+2. Response JSON is structurally identical to a Phase 0 response — no `image_generation_mode` key is present and no `image_generation_reason` key is present.
 3. `build_manifest.json` does not contain an `image_generation` key.
 4. No `illustration_` files exist in the output folder.
 5. `rendering_mode` is determined solely by the core pipeline (SVG/PNG/PDF).
@@ -61,8 +63,9 @@ Phase 1 is DONE when every criterion below is met. Each criterion is independent
 **Expected results:**
 1. HTTP response is 200.
 2. Response JSON contains `"image_generation_mode": "skipped"`.
-3. Application logs contain: `"Image generation disabled: GEMINI_API_KEY environment variable is not set"` (exact substring match).
-4. Build otherwise completes with the same artifacts as Test action A.
+3. Response JSON contains `"image_generation_reason": "no_api_key"`.
+4. Application logs contain the exact substring: `"Image generation disabled: GEMINI_API_KEY environment variable is not set"` (defined in `image_generation.constants.MSG_NO_API_KEY`).
+5. Build otherwise completes with the same artifacts as Test action A.
 
 ---
 
@@ -76,9 +79,10 @@ Phase 1 is DONE when every criterion below is met. Each criterion is independent
 1. HTTP response is 200.
 2. Response JSON is structurally identical to a response from the same payload without any `image_provider` field.
 3. No `image_generation_mode` key in the response.
-4. No `image_generation` key in `build_manifest.json`.
-5. No `illustration_` files in the output folder.
-6. `rendering_mode`, `files`, `warnings`, and all other existing fields are unchanged.
+4. No `image_generation_reason` key in the response.
+5. No `image_generation` key in `build_manifest.json`.
+6. No `illustration_` files in the output folder.
+7. `rendering_mode`, `files`, `warnings`, and all other existing fields are unchanged.
 
 ---
 
@@ -86,7 +90,7 @@ Phase 1 is DONE when every criterion below is met. Each criterion is independent
 
 **Precondition:** None (no API key required).
 
-**Test action:** POST `/build` with a standard content payload, `"image_provider": "manual"`, and `"manual_images"` containing at least one valid base64-encoded PNG image string.
+**Test action:** POST `/build` with a standard content payload, `"image_provider": "manual"`, and `"manual_images"` containing at least one valid base64-encoded PNG image string (must be a real PNG, ≥4096 bytes, ≥128×128 px to pass `ImageValidationService`).
 
 **Expected results:**
 1. HTTP response is 200.
@@ -99,27 +103,27 @@ Phase 1 is DONE when every criterion below is met. Each criterion is independent
 
 ---
 
-## AC-6 — `test_outputs.py` passes (22 tests)
+## AC-6 — `test_outputs.py` passes
 
 **Test action:** `python -m pytest test_outputs.py -v` from the worktree root.
 
-**Expected result:** All 22 tests pass. Zero failures. Zero errors.
+**Expected result:** All tests pass. Zero failures. Zero errors.
 
 ---
 
-## AC-7 — `test_regression.py` passes (33 tests)
+## AC-7 — `test_regression.py` passes
 
 **Test action:** `python -m pytest test_regression.py -v` from the worktree root.
 
-**Expected result:** All 33 tests pass. Zero failures. Zero errors.
+**Expected result:** All tests pass. Zero failures. Zero errors.
 
 ---
 
-## AC-8 — `test_full_cycle.py` passes (19 assertions)
+## AC-8 — `test_full_cycle.py` passes
 
 **Test action:** `python automation/tests/test_full_cycle.py` from the worktree root.
 
-**Expected result:** All 19 `assert_pass` calls print `PASS`. Exit code 0.
+**Expected result:** All `assert_pass` calls print `PASS`. Exit code 0. Zero failures.
 
 ---
 
@@ -154,7 +158,7 @@ Phase 1 is DONE when every criterion below is met. Each criterion is independent
 
 ## AC-11 — New Phase 1 unit tests pass
 
-**Test action:** `python -m pytest tests/phase1/ -v` from the worktree root (excludes `smoke_gemini.py`).
+**Test action:** `python -m pytest tests/phase1/ -v` from the worktree root (excludes `smoke_gemini.py` — not in CI).
 
 **Expected result:** All unit and integration tests in `tests/phase1/` pass. Zero failures. Zero errors. No real API calls are made.
 
@@ -187,3 +191,32 @@ Phase 1 is DONE when every criterion below is met. Each criterion is independent
 1. HTTP response is 400.
 2. Response JSON contains `"status": "error"` and `"error": "Validation failed"`.
 3. `details` array contains an entry with `"field": "manual_images"`.
+
+---
+
+## AC-15 — 8K / model cross-validation in config
+
+**Test action:** Set `GEMINI_IMAGE_MODEL=gemini-3.1-flash-lite-image` and `GEMINI_IMAGE_SIZE=8K`, then start the service and POST `/build` with `"image_provider": "gemini"` (mock provider).
+
+**Expected results:**
+1. Application logs contain a WARNING-level message mentioning `8K` and that `image_size` has been reset to `4K`.
+2. The mock provider receives a `response_format` dict with `"image_size": "4K"` (not `"8K"`).
+
+---
+
+## AC-16 — `google.api_core` not imported
+
+**Test action:** With `google-genai` installed but `google-cloud-core` not installed, import the `image_generation` package.
+
+**Expected result:** No `ModuleNotFoundError` or `ImportError`. The package imports cleanly. `GeminiImageProvider` can be instantiated (with a fake key).
+
+---
+
+## Review Response Notes (Revision 2)
+
+| Finding | Action taken in this document |
+|---|---|
+| **F-03 (HIGH)** — Exact log strings not tied to design | AC-2 item 6 and AC-3B item 4 now reference `image_generation.constants` explicitly; `image_generation_reason` field added to AC-2, AC-3, AC-4 |
+| **F-02 (HIGH)** — 8K/model cross-validation untested | AC-15 added |
+| **F-04 (HIGH)** — `google.api_core` import breakage | AC-16 added |
+| **F-15 (NIT)** — Hardcoded test counts in AC-6, AC-7, AC-8 | Counts removed; replaced with "all tests pass, zero failures" |

@@ -3,7 +3,8 @@
 **Project:** Visual Learning Automation Studio (VLAS)  
 **Phase:** 1 — Gemini Image Generation  
 **Base branch:** phase1-gemini worktree (built on Phase 0 corrections)  
-**Date:** 2025-07
+**Date:** 2025-07  
+**Revision:** 2 — addresses design review findings F-01 through F-15
 
 ---
 
@@ -31,13 +32,13 @@ When `image_provider` is `"manual"`, the request body must include a `manual_ima
 
 When `image_provider` is `"gemini"` and `GEMINI_API_KEY` is set and the account has billing enabled (Tier 1+), the service calls the Gemini Interactions API once per illustration prompt, using the model `gemini-nano-banana-3` by default. Generated image bytes are decoded from the base64 response and saved to disk as `illustration_<N>.jpg` files inside the build output folder.
 
-### REQ-5 — Default model and resolution
+### REQ-5 — Default model, resolution, and cross-validation
 
-The default model is `gemini-nano-banana-3`. The default resolution is `1K` (1024 × 1024). The default aspect ratio is `4:3`. Both can be overridden via environment variables `GEMINI_IMAGE_MODEL`, `GEMINI_IMAGE_SIZE`, and `GEMINI_IMAGE_ASPECT_RATIO` respectively, with the values validated against the allowed sets from the feasibility research.
+The default model is `gemini-nano-banana-3`. The default resolution is `1K` (1024 × 1024). The default aspect ratio is `4:3`. Both can be overridden via environment variables `GEMINI_IMAGE_MODEL`, `GEMINI_IMAGE_SIZE`, and `GEMINI_IMAGE_ASPECT_RATIO` respectively, with the values validated against the allowed sets from the feasibility research. Because `image_size="8K"` is only valid for `gemini-nano-banana-3` (feasibility research Section 7), `config.py` must cross-validate these two fields: if `GEMINI_IMAGE_SIZE=8K` is combined with any model other than `gemini-nano-banana-3`, the image size is silently reset to `"4K"` with a WARNING-level log.
 
-### REQ-6 — Retry and timeout
+### REQ-6 — Retry, timeout, and total budget
 
-Each Gemini API call uses exponential backoff starting at 1 second, doubling on each attempt, capped at 60 seconds, with a maximum of 3 retries. The per-request timeout is 90 seconds. A `429 RESOURCE_EXHAUSTED` response triggers a retry (rate-limit path). Any other non-retryable error triggers immediate failure of that individual image (see REQ-9).
+Each Gemini API call uses exponential backoff starting at 1 second, doubling on each attempt, capped at 60 seconds, with a maximum of 3 retries. The per-request timeout is 90 seconds. A `429 RESOURCE_EXHAUSTED` response without billing language triggers a retry (rate-limit path). Any other non-retryable error triggers immediate failure of that individual image (see REQ-9). Additionally, `service.run()` enforces a total wall-clock budget of `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS` (default 300 seconds). When the budget is exceeded, all remaining images are recorded as `status: "failed"`, `reason: "generation_budget_exceeded"`, and the method returns immediately.
 
 ### REQ-7 — Partial image failure must not degrade `rendering_mode`
 
@@ -45,11 +46,11 @@ If one or more image generation calls fail but the core pipeline (SVG, HTML, PNG
 
 ### REQ-8 — Free-tier / billing-not-enabled graceful fallback
 
-When `GEMINI_API_KEY` is set but the account has no billing enabled (the API returns `429` or a permission error on the first call), the service must:
-1. Log a clear human-readable message directing the user to enable billing.
+When `GEMINI_API_KEY` is set but the account has no billing enabled (the API returns a billing-related error on the first call), the service must:
+1. Log the exact message: `"Image generation not available: Gemini API requires a paid tier"`.
 2. Record all image entries in the manifest as `status: "skipped"`, `reason: "api_billing_required"`.
 3. Continue the build to completion without images.
-4. Set `image_generation_mode` in the response to `"skipped"` with reason `"api_billing_required"`.
+4. Set `image_generation_mode` in the response to `"skipped"` and `image_generation_reason` to `"api_billing_required"`.
 5. Not raise an unhandled exception or return an HTTP error response.
 
 ### REQ-9 — Individual image failure isolation
@@ -89,7 +90,7 @@ After any image generation run (Gemini or manual, partial or complete), a file `
 
 ### REQ-15 — HTML embedding of illustration images
 
-`make_html()` is extended to embed generated illustration images as `<img>` tags inside the "Illustration prompts" section. When an image file exists for a prompt, the section renders `<figure><img src="illustration_<N>.jpg" ...><figcaption>[prompt text]</figcaption></figure>`. When no image file exists for a prompt (skipped, failed, or no image_provider), the section renders the existing text-prompt card, identical to current behaviour.
+`make_html()` is extended to embed generated illustration images as `<img>` tags inside the "Illustration prompts" section. When an image file exists for a prompt, the section renders `<figure><img src="illustration_<N>.jpg" ...><figcaption>[prompt text]</figcaption></figure>`. When no image file exists for a prompt (skipped, failed, or no image_provider), the section renders the existing text-prompt card, identical to current behaviour. The `_render_illustration` helper explicitly handles the case where a prompt index is not present in `image_filenames` (because that image failed) by falling back to the text card — this is correct and expected behaviour, not an error.
 
 ### REQ-16 — Manual upload fallback always available
 
@@ -101,9 +102,22 @@ Requests that do not include `image_provider` receive responses identical in str
 
 ### REQ-18 — Existing test suites pass without modification
 
-- `test_outputs.py` (22 tests) passes without any changes to its test code.
-- `test_regression.py` (33 tests) passes without any changes to its test code.
-- `automation/tests/test_full_cycle.py` (19 `assert_pass` calls) passes without any changes to its test code.
+- `test_outputs.py` passes without any changes to its test code. Zero failures, zero errors.
+- `test_regression.py` passes without any changes to its test code. Zero failures, zero errors.
+- `automation/tests/test_full_cycle.py` passes without any changes to its test code. All `assert_pass` calls print `PASS`, exit code 0.
+
+### REQ-19 — Exact log message strings are interface contracts
+
+The following log message strings are acceptance-tested with substring matching and must be emitted exactly as written, defined as named constants in `image_generation/constants.py`:
+
+- `MSG_NO_API_KEY = "Image generation disabled: GEMINI_API_KEY environment variable is not set"`
+- `MSG_BILLING_REQUIRED = "Image generation not available: Gemini API requires a paid tier"`
+
+Both constants are referenced from `service.py` and from the acceptance criteria. No implementation may use a paraphrase of these strings.
+
+### REQ-20 — `image_generation_reason` field in response
+
+When `image_generation_mode` is `"skipped"` due to a non-request-level cause (key absent, billing error, dependency missing), the `/build` JSON response includes a companion field `image_generation_reason` with one of: `"no_api_key"`, `"api_billing_required"`, `"dependency_missing"`. This field is omitted when mode is `"gemini"`, `"manual"`, or `"partial"`.
 
 ---
 
@@ -111,7 +125,7 @@ Requests that do not include `image_provider` receive responses identical in str
 
 ### REQ-NF-1 — Dependency isolation
 
-The `google-genai` Python package is an optional dependency. Its absence must not cause an `ImportError` at module load time. The import is deferred to the `GeminiImageProvider` constructor. If `google-genai` is not installed when `GeminiImageProvider` is instantiated, a `GeminiDependencyError` (a domain exception) is raised immediately with a clear install instruction.
+The `google-genai` Python package is an optional dependency. Its absence must not cause an `ImportError` at module load time. The import is deferred to the `GeminiImageProvider` constructor. If `google-genai` is not installed when `GeminiImageProvider` is instantiated, a `GeminiDependencyError` (a domain exception) is raised immediately with a clear install instruction. No `google.api_core` or `google-cloud-core` classes are imported anywhere in the `image_generation` package — exception mapping is performed via HTTP status codes and message string inspection on the raw exception, not by catching `google.api_core` class instances.
 
 ### REQ-NF-2 — No paid side-effects in tests
 
@@ -119,7 +133,7 @@ All automated tests that exercise the Gemini provider use mocks. No test must ma
 
 ### REQ-NF-3 — Image validation before storage
 
-Before writing any image bytes to disk, the system validates: magic bytes (JPEG `FF D8 FF` or PNG `89 50 4E 47`), minimum file size (4,096 bytes), and minimum pixel dimensions (128 × 128). Images that fail validation are rejected with status `"failed"` and reason `"invalid_image"`.
+Before writing any image bytes to disk, the system validates: magic bytes (JPEG `FF D8 FF` or PNG `89 50 4E 47`), minimum file size (4,096 bytes), and minimum pixel dimensions (128 × 128). Images that fail validation are rejected with status `"failed"` and reason `"invalid_image"`. Dimension parsing uses pure-Python JPEG SOF marker and PNG IHDR byte parsing — the standard library `imghdr` module is not used (removed in Python 3.13).
 
 ### REQ-NF-4 — Deterministic asset naming
 
@@ -155,7 +169,18 @@ See `acceptance_criteria.md` for the complete, testable list.
 ## Assumptions
 
 1. The Gemini API model IDs documented in `gemini_api_feasibility.md` (`gemini-nano-banana-3`, etc.) are accurate as of research date 2025-07.
-2. The Interactions API endpoint `POST https://generativelanguage.googleapis.com/v1beta/interactions` is the correct endpoint, as documented in `gemini_api_feasibility.md`.
+2. The `google-genai` SDK encapsulates the Interactions API endpoint internally. No direct HTTPS calls to `generativelanguage.googleapis.com` are made by VLAS code.
 3. The `google-genai` Python SDK is installable in the target environment via `pip install google-genai`.
 4. The existing `local_builder.py` server remains the deployment unit; no containerisation or new server process is introduced in Phase 1.
 5. The `illustration_prompts` list in the content payload is the source of all image generation prompts; no additional prompt engineering step is required beyond the text already produced by Ollama.
+
+---
+
+## Review Response Notes (Revision 2)
+
+| Finding | Action |
+|---|---|
+| F-02 (8K cross-validation) | Addressed in REQ-5 — explicit cross-validation requirement added |
+| F-03 (log strings, reason field) | Addressed in REQ-19 (exact strings as interface contracts), REQ-20 (`image_generation_reason` field) |
+| F-14 (Assumption 2 endpoint URL) | Addressed — Assumption 2 reworded to SDK-only; endpoint URL removed |
+| F-15 (hardcoded test counts) | Addressed in REQ-18 — counts removed, replaced with "zero failures, zero errors" |
