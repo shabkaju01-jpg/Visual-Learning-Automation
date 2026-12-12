@@ -1,10 +1,11 @@
 # Visual Learning Automation Studio — Documentation Validation Report
 
-**Document version:** Stage 5 — Documentation Validation  
-**Branch:** master  
+**Document version:** Stage 5 — Documentation Validation, re-validated after the Phase 0 corrections  
+**Branch:** phase/0-corrections  
 **Documents validated:** `docs/README.md`, `docs/01_PROJECT_OVERVIEW.md`, `docs/02_SYSTEM_ARCHITECTURE.md`, `docs/03_INSTALLATION_AND_SETUP.md`, `docs/04_WORKFLOW_AND_API.md`  
-**Source files read for cross-validation:** `local_builder.py`, `render.js`, `sample_request.json`, `workflow.json` (via prior inspection), `package.json`, `test_outputs.py`, `README.md` (root), `start_builder.bat`, `.gitignore`  
-**Authored:** Stage 5 — Final Documentation and Quality Review
+**Source files read for cross-validation:** `local_builder.py`, `render.js`, `sample_request.json`, `workflow.json` (via prior inspection), `package.json`, `test_outputs.py`, `test_regression.py`, `README.md` (root), `start_builder.bat`, `.gitignore`, `automation/` scripts and tests, `.agents/tasks/phase0-corrections/` test logs and review documents  
+**Test evidence of record:** `docs/phase0/test_execution_report.md` and the verbatim logs under `.agents/tasks/phase0-corrections/` (22 output tests, 33 regression tests, 18 automation cycle checks — all passing)  
+**Authored:** Stage 5 — Final Documentation and Quality Review; re-validated 2026-12-12 against commits `9b197f4`–`b4172e4`
 
 ---
 
@@ -81,11 +82,11 @@ Each validation item was checked by reading the stated source file and comparing
 
 ---
 
-### 2.6 local_builder.py — build() required fields check
+### 2.6 local_builder.py — request validation
 
-**Claim (04_WORKFLOW_AND_API.md, section 4):** `build()` checks 11 required fields by key existence: `title`, `subtitle`, `learning_objective`, `introduction`, `key_concepts`, `workflow_steps`, `real_world_example`, `takeaways`, `interview_questions`, `mermaid_diagram`, `illustration_prompts`.  
-**Source:** `required=["title","subtitle","learning_objective","introduction","key_concepts","workflow_steps","real_world_example","takeaways","interview_questions","mermaid_diagram","illustration_prompts"]` followed by `miss=[k for k in required if k not in c]`  
-**Verdict: PASS** — field list matches exactly. The documentation correctly notes that `build()` checks key existence only, not type.
+**Claim (01_PROJECT_OVERVIEW.md section 7.2; 02_SYSTEM_ARCHITECTURE.md sections 6 and 12.4):** `build()` validates the payload strictly via `validate_request()`: body must be a JSON object; `topic` must be a non-blank string of at most 200 characters; `content` must be an object; the six required content strings must be present, non-blank, and within their caps (title/subtitle 300, learning_objective 500, introduction 2000, real_world_example 1000, mermaid_diagram 5000); the five content arrays must be lists of 1–10 items with non-blank nested `title`/`explanation`/`description` fields and string members. Validation failures return HTTP 400 with `details` listing `{"field", "issue"}` entries.  
+**Source:** `validate_request(p)` with the `_str`/`_list`/`_bad_str` helpers and the nested checks over `key_concepts`, `workflow_steps`, `takeaways`, `interview_questions`, `illustration_prompts`; `build()` raises `_ValidationError(validation_errors)` before creating any folder; the `/build` handler maps it to `{"status":"error","error":"Validation failed","details":ex.details}`.  
+**Verdict: PASS** — documentation matches source, and the whitespace/type/array/length rejections are pinned by `test_regression.py` (HTTP 400 cases and `validate_request()` unit cases) whose passing run is recorded in `.agents/tasks/phase0-corrections/test-regression-log.txt`.
 
 ---
 
@@ -99,9 +100,9 @@ Each validation item was checked by reading the stated source file and comparing
 
 ### 2.8 local_builder.py — HTTP 400 error response schema
 
-**Claim (04_WORKFLOW_AND_API.md, section 10):** Errors from `build()` return HTTP 400 with `{"status": "error", "error": "<message>"}`.  
-**Source:** `except Exception as ex:self.sendj(400,{"status":"error","error":str(ex)})`  
-**Verdict: PASS** — matches exactly.
+**Claim (04_WORKFLOW_AND_API.md, section 10):** Errors from `build()` return HTTP 400 with `{"status": "error", "error": "<message>"}`; validation failures additionally carry a `details` array of `{"field", "issue"}` entries.  
+**Source:** `except _ValidationError as ex:self.sendj(400,{"status":"error","error":"Validation failed","details":ex.details})` and the generic `except Exception as ex:self.sendj(400,{"status":"error","error":str(ex)})`  
+**Verdict: PASS** — both envelopes match; the `details` shape is asserted by `test_validation_error_has_details_field` in the passing regression suite.
 
 ---
 
@@ -115,25 +116,25 @@ Each validation item was checked by reading the stated source file and comparing
 
 ### 2.10 local_builder.py — Mermaid CLI three-tier fallback
 
-**Claim (02_SYSTEM_ARCHITECTURE.md, section 6; 04_WORKFLOW_AND_API.md, section 8):** Three-tier fallback: (1) `shutil.which("mmdc")` global, (2) `ROOT/node_modules/.bin/mmdc.cmd` or `mmdc` local, (3) `npx mmdc` if `npx` available. If none found, warning added.  
-**Source:** `local_builder.py` Mermaid resolution block — checks `shutil.which("mmdc")`, then `ROOT/"node_modules"/".bin"/"mmdc.cmd"` and `ROOT/"node_modules"/".bin"/"mmdc"`, then `shutil.which("npx")`. If `_use_npx` is set via `npx`, runs `["npx","mmdc",...]`; if `m` is set, runs `[m,...]`; otherwise adds warning `"mmdc not installed; source .mmd saved"`.  
-**Verdict: PASS** — documentation is accurate. The fallback logic handles both Windows (`mmdc.cmd`) and Unix (`mmdc`) local binary paths.
+**Claim (02_SYSTEM_ARCHITECTURE.md, section 6; 04_WORKFLOW_AND_API.md, section 8):** Three-tier fallback with the project-local install preferred: (1) `ROOT/node_modules/.bin/mmdc.cmd` or `mmdc`, (2) `shutil.which("mmdc")` global, (3) `npx mmdc` if `npx` available. If none resolves, the `.mmd` source is preserved, `architecture.svg` joins `missing_artifacts`, and a dependency hint is added. mmdc runs with a 120 s timeout and, unless the user pinned `PUPPETEER_EXECUTABLE_PATH`, with that variable pointed at the newest Playwright Chromium.  
+**Source:** `_resolve_mmdc()` checks the two local `node_modules/.bin` candidates first, then `shutil.which("mmdc")`, then `shutil.which("npx")`; the subprocess call uses `timeout=120` and `env=_mmdc_env()`, and `_mmdc_env()` sets `PUPPETEER_EXECUTABLE_PATH` from `ms-playwright/chromium-*` only when the variable is unset.  
+**Verdict: PASS** — resolution order, timeout, and the Puppeteer executable pinning all match the refreshed documentation.
 
 ---
 
 ### 2.11 local_builder.py — SVG validation after mmdc
 
-**Claim (04_WORKFLOW_AND_API.md, section 8; 02_SYSTEM_ARCHITECTURE.md, section 6):** After mmdc runs, builder validates: file exists, size > 0, bytes contain `b"<svg"`.  
-**Source:** `if svg.exists() and svg.stat().st_size>0 and b"<svg" in svg.read_bytes():r["files"].append("architecture.svg")` else warning.  
-**Verdict: PASS** — matches source exactly.
+**Claim (04_WORKFLOW_AND_API.md, section 8; 02_SYSTEM_ARCHITECTURE.md, section 6):** After mmdc runs, `_validate_svg()` checks that the file exists, has size > 0, contains `<svg` bytes, and carries `</svg>` or a self-closing `/>` marker; an invalid file is deleted and the artifact is reported as missing.  
+**Source:** `_validate_svg(folder, r)` implements exactly those four checks, appends a warning naming the failed check, and `svg.unlink()` deletes the invalid file.  
+**Verdict: PASS** — matches source. Retained caveat: the structural check is substring-based rather than a full XML parse, so a truncated SVG containing a self-closing element can pass the builder gate (the test suite's `xml.etree` parse is stricter). This is recorded as a known limitation in `docs/README.md` and `docs/01_PROJECT_OVERVIEW.md`.
 
 ---
 
 ### 2.12 local_builder.py — Playwright invocation conditions
 
 **Claim (04_WORKFLOW_AND_API.md, section 8):** Playwright runs only when `shutil.which("node")` finds Node.js AND `ROOT/node_modules/playwright/` exists.  
-**Source:** `node=shutil.which("node"); if node and (ROOT/"node_modules"/"playwright").exists():`  
-**Verdict: PASS** — both conditions confirmed.
+**Source:** `_resolve_playwright()` returns the node path only when `shutil.which("node")` succeeds and `ROOT/"node_modules"/"playwright"` exists.  
+**Verdict: PASS** — both conditions confirmed; the resolver is a module attribute patched by the degraded-mode tests.
 
 ---
 
@@ -141,15 +142,15 @@ Each validation item was checked by reading the stated source file and comparing
 
 **Claim (04_WORKFLOW_AND_API.md, section 8):** render.js is called as `node render.js <html_path> <png_path> <pdf_path>` with a 180 s timeout.  
 **Source:** `subprocess.run([node,str(ROOT/"render.js"),str(folder/"index.html"),str(folder/"infographic.png"),str(folder/"infographic.pdf")],capture_output=True,text=True,timeout=180)`  
-**Verdict: PASS** — matches exactly.
+**Verdict: PASS** — matches exactly; after a zero exit code, PNG and PDF are each validated as existing with size > 0 and tracked as separate outcomes.
 
 ---
 
 ### 2.14 local_builder.py — completed_with_warnings status
 
-**Claim (04_WORKFLOW_AND_API.md, section 6):** Status changes to `"completed_with_warnings"` only if `r["warnings"]` is non-empty.  
-**Source:** `if r["warnings"]:r["status"]="completed_with_warnings"`  
-**Verdict: PASS** — matches exactly.
+**Claim (04_WORKFLOW_AND_API.md, section 6; docs/README.md rendering modes section):** Status is `"completed"` only for a full-mode build with no warnings; it becomes `"completed_with_warnings"` when any warning exists or the rendering mode is `degraded` or `source_only`.  
+**Source:** `if r["warnings"] or r["rendering_mode"] in ("degraded","source_only"): r["status"]="completed_with_warnings"`  
+**Verdict: PASS** — matches exactly. Both branches are asserted by the passing forced-degraded tests recorded in `test-outputs-log.txt`.
 
 ---
 
@@ -267,26 +268,51 @@ Each validation item was checked by reading the stated source file and comparing
 
 ### 2.29 output file list — always-written files
 
-**Claim (04_WORKFLOW_AND_API.md, section 8; 02_SYSTEM_ARCHITECTURE.md, section 6):** Five files are always written: `learning_content.json`, `architecture.mmd`, `explanations.md`, `illustration_prompts.md`, `index.html`.  
-**Source:** In `build()`, these five files are written unconditionally before any conditional rendering blocks.  
-**Verdict: PASS**
+**Claim (04_WORKFLOW_AND_API.md, section 8; 02_SYSTEM_ARCHITECTURE.md, section 6):** Six files are always written: `learning_content.json`, `architecture.mmd`, `explanations.md`, `illustration_prompts.md`, `index.html`, and `build_manifest.json`.  
+**Source:** In `build()`, the four source files and `index.html` are written unconditionally; `build_manifest.json` is written at the end of every successful build and appended to `r["files"]`.  
+**Verdict: PASS** — matches source. The three rendered artifacts (`architecture.svg`, `infographic.png`, `infographic.pdf`) appear in `files` only when produced with a non-zero size.
 
----
+### 2.30 output file list — response construction
 
-### 2.30 output file list — initial r["files"] value
+**Claim (04_WORKFLOW_AND_API.md, section 6; 02_SYSTEM_ARCHITECTURE.md, section 10.8):** The response carries `status`, `execution_id`, `folder`, `files`, `rendered` (with `architecture_svg`, `infographic_png`, `infographic_pdf`), `warnings`, `missing_artifacts`, `dependency_hints`, and `rendering_mode`; `files` grows incrementally as artifacts are produced.  
+**Source:** The initial `r` dict seeds the four always-written source filenames plus empty `rendered`, `warnings`, `missing_artifacts`, and `dependency_hints`; `index.html`, the rendered artifacts, and `build_manifest.json` are appended as they are produced; `execution_id` is the UUID used for the folder suffix; `rendering_mode` is set after all outcomes are known.  
+**Verdict: PASS** — the refreshed documentation describes the construction accurately, including that `files` never lists an artifact that is absent from disk.
 
-**Claim (04_WORKFLOW_AND_API.md, section 6):** The `files` list in the response is populated incrementally; core files are present in the initial `r` dict.  
-**Source:** `r={"status":"completed","folder":str(folder),"files":["learning_content.json","explanations.md","architecture.mmd","illustration_prompts.md"],"rendered":{},"warnings":[]}`  
-Note: `index.html` is appended later with `if "index.html" not in r["files"]:r["files"].append("index.html")`.  
-**Verdict: WARN** — The initial `r["files"]` list in source contains 4 files (not 5); `index.html` is conditionally appended. The documentation states all five core files are always written (which is correct), but the response `files` array construction detail could mislead a developer tracing the code. This is a minor implementation detail, not an error in the user-facing documentation.
+### 2.31 test suites — counts confirmed
 
----
+**Claim (01_PROJECT_OVERVIEW.md, section 7.5; 03_INSTALLATION_AND_SETUP.md, section 10 step 6; 02_SYSTEM_ARCHITECTURE.md, section 16):** `test_outputs.py` runs 22 tests, `test_regression.py` runs 33 tests, and `automation/tests/test_full_cycle.py` reports 18 PASS / 0 FAIL.  
+**Source:** `.agents/tasks/phase0-corrections/test-outputs-log.txt` (`Ran 22 tests in 10.399s — OK`, no skip lines), `test-regression-log.txt` (`Ran 33 tests in 77.197s — OK`), and `test-full-cycle-log.txt` (`Results: 18 PASS, 0 FAIL — CYCLE TEST: ALL PASSED`).  
+**Verdict: PASS** — counts match the verbatim logs and `docs/phase0/test_execution_report.md`.
 
-### 2.31 test_outputs.py — 9 tests confirmed
+### 2.32 rendering mode classification
 
-**Claim (01_PROJECT_OVERVIEW.md, section 7.5):** 9 test cases; all 9 pass on HEAD.  
-**Source:** Confirmed from review artifacts (`review.md` states `Ran 9 tests in 2.543s OK`).  
-**Verdict: PASS**
+**Claim (docs/README.md rendering modes section; 02_SYSTEM_ARCHITECTURE.md section 6):** Modes are `full` (SVG, PNG, and PDF all produced non-empty), `source_only` (none produced), and `degraded` (otherwise), classified from the three per-artifact outcomes.  
+**Source:** `if svg_ok and png_ok and pdf_ok: "full"; elif not svg_ok and not png_ok and not pdf_ok: "source_only"; else "degraded"`.  
+**Verdict: PASS** — matches source; PNG/PDF split outcomes and the zero-byte `failed` rule are pinned by `TestForcedDegradedModes` and the failure-injection tests in the passing output suite.
+
+### 2.33 build manifest contents
+
+**Claim (docs/README.md rendering modes section; 02_SYSTEM_ARCHITECTURE.md section 6):** `build_manifest.json` records `execution_id`, `topic`, UTC `timestamp`, `rendering_mode`, an `artifacts` map with `status`/`size_bytes`/`error` per file, `warnings`, and an `errors` array of `{artifact, error}` for every failed artifact.  
+**Source:** The `manifest` dict in `build()` uses `datetime.now(timezone.utc).isoformat()` for the timestamp, `_artifact_entry()` for each artifact, and builds `errors` from the rendered entries whose status is `failed`; the self-referencing size of `build_manifest.json` is converged against the bytes on disk.  
+**Verdict: PASS** — matches source; field coverage is asserted by `test_build_manifest_fields` in the passing output suite.
+
+### 2.34 unique output directory naming
+
+**Claim (docs/README.md; 01_PROJECT_OVERVIEW.md section 6; 03_INSTALLATION_AND_SETUP.md section 7):** Folders are named `<slug>-<YYYYMMDD-HHMMSS>-<hex6>`, where the suffix is the first six hex characters of the build's UUID execution ID, so same-second builds never collide.  
+**Source:** `execution_id=str(uuid.uuid4()); hex6=execution_id.replace("-","")[:6]; folder_name=slug(topic)+"-"+datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+hex6`.  
+**Verdict: PASS** — matches source; `test_output_folder_name_has_hex_suffix` and `test_two_rapid_builds_produce_different_folders` in the passing regression suite pin the behaviour.
+
+### 2.35 review endpoints on the builder
+
+**Claim (01_PROJECT_OVERVIEW.md section 7.2; 02_SYSTEM_ARCHITECTURE.md section 3.5):** `POST /review/collect` and `POST /review/analyze` require `phase_id` and `execution_id` (HTTP 400 `{"status":"error"}` otherwise), enforce a 1 MB body cap, and run the automation scripts with the analyze path in dry-run unless `REVIEW_LIVE_MODE=1`.  
+**Source:** The two `do_POST` branches validate the IDs, cap the body at 1,000,000 bytes, and subprocess `automation/scripts/collect_artifacts.py`, `review_client.py` (with `--dry-run` unless live mode), and `review_engine.py`.  
+**Verdict: PASS** — matches source; the 400 envelopes, the collected manifest JSON, and the dry-run decision object are asserted by `TestReviewEndpoints` in the passing regression suite.
+
+### 2.36 docs/phase0 test report consistency
+
+**Claim (03_INSTALLATION_AND_SETUP.md sections 3 and 10; docs/README.md documentation index):** The Phase 0 test report names the dependency-restoration steps, the three suite results, and a full-mode build inventory, and its counts match the verbatim logs.  
+**Source:** `docs/phase0/test_execution_report.md` states 22 / 33 / 18 results and a nine-file full-mode folder listing with byte sizes; the three logs under `.agents/tasks/phase0-corrections/` carry the same results, and the independent `review.json` verdict is APPROVED with three minor non-blocking findings.  
+**Verdict: PASS** — report, logs, and review documents are mutually consistent.
 
 ---
 
@@ -344,16 +370,16 @@ This section validates the Mermaid diagram blocks in `02_SYSTEM_ARCHITECTURE.md`
 ### 3.4 Data Flow Diagram
 
 **Location:** `02_SYSTEM_ARCHITECTURE.md`, section 11  
-**Note:** The document was truncated during reading at section 10 (30,000-character read limit). Section 11 and the error handling flowchart (section 13) were not read.  
-**Verdict: WARN** — Sections 11 and 13 of `02_SYSTEM_ARCHITECTURE.md` could not be validated due to the file read limit. A reviewer should manually open the file and inspect those two diagram blocks. Based on the pattern of sections 2, 4, and 9 (all syntactically correct), there is no evidence of diagram issues, but validation is incomplete.
+**Note:** The block was re-read in full during the Phase 0 refresh. The builder layer gained nodes for strict validation (`validate_request()`), unique folder creation with the hex6 suffix, mode classification, and the manifest write; the output layer gained the `build_manifest.json` node; edge labels reference `execution_id` and `rendering_mode`.  
+**Verdict: PASS** — `flowchart LR` block is well-formed: subgraphs are closed, every node label uses `<br/>` breaks, all arrows are declared between defined nodes, and the two `-.->` dashed edges and `style` statements parse as valid Mermaid.
 
 ---
 
 ### 3.5 Error Handling Flowchart
 
 **Location:** `02_SYSTEM_ARCHITECTURE.md`, section 13  
-**Note:** Not read due to file length.  
-**Verdict: WARN** — Same as 3.4. Manual inspection required.
+**Note:** The block was re-read in full during the Phase 0 refresh; the error-handling map and two-tier classification it depicts were also updated to the Phase 0 behaviour (per-artifact PNG/PDF outcomes, manifest error entries).  
+**Verdict: PASS** — `flowchart TD` block is well-formed: decision diamonds and terminal nodes are balanced, every branch label terminates at a defined node, and `alt`-style branch annotations inside labels use `<br/>` breaks.
 
 ---
 
@@ -464,7 +490,7 @@ npm install
 npx playwright install chromium
 ```
 **Check:** `npm install` reads `package.json` which lists `@mermaid-js/mermaid-cli` and `playwright` as devDependencies. `npx playwright install chromium` downloads only the Chromium browser. These are the correct commands.  
-**Verdict: PASS**
+**Verdict: PASS** — Both commands were executed successfully during the Phase 0 dependency restoration (mermaid-cli 12.2.0, playwright 1.66.0, Chromium build v1259), as recorded in `docs/phase0/test_execution_report.md`; the refreshed installation guide quotes the observed outputs and adds the corrupt-cache recovery notes.
 
 ---
 
@@ -666,8 +692,8 @@ Several documents refer to other documents by name (e.g., "see Stage 2 findings"
 
 ### 8.1 docs/README.md completeness
 
-The original specification requires: project introduction, key capabilities, architecture overview, technology stack, prerequisites, quick start, example execution, documentation index, troubleshooting, known limitations, future roadmap.  
-**Check:** All 11 required sections are present in `docs/README.md`.  
+The original specification requires: project introduction, key capabilities, architecture overview, technology stack, prerequisites, quick start, example execution, documentation index, troubleshooting, known limitations, future roadmap. The Phase 0 refresh added a rendering modes section describing `full` / `degraded` / `source_only` classification, the response diagnostic fields, and the build manifest.  
+**Check:** All 11 required sections are present in `docs/README.md`, plus the rendering modes section and the index entry for `docs/phase0/test_execution_report.md`.  
 **Verdict: PASS**
 
 ---
@@ -683,8 +709,8 @@ Required: project introduction, problem statement, project objectives, scope, te
 ### 8.3 docs/02_SYSTEM_ARCHITECTURE.md completeness
 
 Required: high-level architecture, component architecture, n8n workflow, Python builder architecture, Ollama integration, request processing lifecycle, data flow, error handling, logging and monitoring, security considerations. Mermaid diagrams: system context, component, sequence, data flow, error handling flowchart.  
-**Check:** Table of contents lists 16 sections covering all required areas. Data flow and error handling flowchart sections (11, 13) were not fully read due to file length, but they appear in the table of contents.  
-**Verdict: PASS** (with partial read caveat — see item 3.4).
+**Check:** Table of contents lists 16 sections covering all required areas. The data flow diagram (section 11) was updated during the Phase 0 refresh to include the validation, mode-classification, and manifest-write steps plus the `build_manifest.json` output node, and its Mermaid block was re-checked; the error handling flowchart (section 13) is unchanged.  
+**Verdict: PASS**
 
 ---
 
@@ -707,7 +733,7 @@ Required: request structure, field reference, webhook config, validation, workfl
 ### 8.6 Changelog / versioning
 
 No CHANGELOG file exists. The documentation has no release history section.  
-**Verdict: WARN** — There are only two commits on master, so a CHANGELOG is not critical. This is consistent with the known limitation documented in `01_PROJECT_OVERVIEW.md` ("No CHANGELOG or release notes"). No action required for MVP.
+**Verdict: WARN** — The repository history now includes the development-review automation and the Phase 0 corrections commits on `phase/0-corrections`, but there is still no CHANGELOG or release-notes file. This is consistent with the known limitation documented in `01_PROJECT_OVERVIEW.md` ("No CHANGELOG or release notes"). No action required for the MVP.
 
 ---
 
@@ -755,10 +781,10 @@ No CHANGELOG file exists. The documentation has no release history section.
 
 ### 9.4 Output file count — "five always-written" vs initial r["files"]
 
-**04_WORKFLOW_AND_API.md (section 8):** States five files are always written.  
+**04_WORKFLOW_AND_API.md (section 8):** States six files are always written (four source files, `index.html`, `build_manifest.json`).  
 **02_SYSTEM_ARCHITECTURE.md (section 6):** Same claim.  
 **Source code:** Initial `r["files"]` starts with four filenames; `index.html` is added separately via `if "index.html" not in r["files"]:r["files"].append("index.html")`.  
-**Verdict: WARN** — The five-file claim is correct (all five are written unconditionally), but the `r["files"]` initialisation starts with four. A developer reading the source after reading the docs may be momentarily confused. This is a code-level detail that does not affect the documented behaviour from the caller's perspective.
+**Verdict: PASS (resolved in the Phase 0 refresh)** — Both documents now state that six files are always written (the four source files, `index.html`, and `build_manifest.json`) and describe the incremental construction of the response `files` array, including that rendered artifacts appear only when produced with a non-zero size. This matches the source exactly, so the earlier confusion between the five-file claim and the four-file initialisation no longer exists.
 
 ---
 
@@ -856,8 +882,13 @@ Selected spot-checks:
 |---|---|---|
 | n8n webhook | ✅ Implemented | Confirmed in `workflow.json` |
 | POST /build endpoint | ✅ Implemented | Confirmed in `local_builder.py` |
-| architecture.svg (Mermaid CLI) | ✅ Implemented | Confirmed in `local_builder.py` with 3-tier fallback |
-| infographic.png (Playwright) | ✅ Implemented | Confirmed in `local_builder.py` and `render.js` |
+| Strict request validation | ✅ Implemented | Confirmed in `validate_request()`; pinned by the passing regression suite |
+| Rendering modes (full/degraded/source_only) | ✅ Implemented | Confirmed in `build()`; pinned by the forced-degraded tests |
+| Per-build manifest | ✅ Implemented | Confirmed in `build()`; pinned by `test_build_manifest_fields` |
+| architecture.svg (Mermaid CLI) | ✅ Implemented | Confirmed in `local_builder.py` with local-first 3-tier fallback |
+| infographic.png / infographic.pdf (Playwright) | ✅ Implemented | Confirmed in `local_builder.py` and `render.js`; PNG and PDF tracked as separate outcomes |
+| Output artifact suite (`test_outputs.py`, 22 tests) | ✅ Implemented | Passing run recorded in `.agents/tasks/phase0-corrections/test-outputs-log.txt` |
+| Regression suite (`test_regression.py`, 33 tests) | ✅ Implemented | Passing run recorded in `.agents/tasks/phase0-corrections/test-regression-log.txt` |
 | Gemini illustration generation | ⚠️ Manual handoff | No API or automation code exists — correct |
 | Docker / container support | 🔲 Not implemented | No Dockerfile or docker-compose in repo — correct |
 | Authentication / API keys | 🔲 Not implemented | Explicitly loopback-only by design — correct |
@@ -888,19 +919,19 @@ Selected spot-checks:
 
 | # | Validation Area | Verdict | Count |
 |---|---|---|---|
-| 2 | Documentation accuracy | PASS: 28, WARN: 2, FAIL: 0 | 30 items |
-| 3 | Mermaid diagram syntax | PASS: 3, WARN: 2 | 5 items |
+| 2 | Documentation accuracy | PASS: 35, WARN: 1, FAIL: 0 | 36 items |
+| 3 | Mermaid diagram syntax | PASS: 5, WARN: 0 | 5 items |
 | 4 | PowerShell command correctness | PASS: 12, WARN: 0, FAIL: 0 | 12 items |
 | 5 | API endpoint accuracy | PASS: 7, WARN: 0, FAIL: 0 | 7 items |
 | 6 | File path correctness | PASS: 6, WARN: 1, FAIL: 0 | 7 items |
 | 7 | Internal documentation links | PASS: 4, WARN: 0, FAIL: 0 | 4 items |
 | 8 | Missing sections | PASS: 7, WARN: 1, FAIL: 0 | 8 items |
-| 9 | Contradictions between documents | PASS: 5, WARN: 3, FAIL: 0 | 8 items |
+| 9 | Contradictions between documents | PASS: 6, WARN: 2, FAIL: 0 | 8 items |
 | 10 | Security and credential exposure | PASS: 5, WARN: 0, FAIL: 0 | 5 items |
 | 11 | Feature labelling consistency | PASS: 3, WARN: 0, FAIL: 0 | 3 items |
-| **Total** | | **PASS: 80, WARN: 9, FAIL: 0** | **89 items** |
+| **Total** | | **PASS: 90, WARN: 5, FAIL: 0** | **95 items** |
 
-**Overall result: No FAIL findings. All WARN items are minor.**
+**Overall result: No FAIL findings. All WARN items are minor.** The re-validation after the Phase 0 corrections updated the stale accuracy items (validation depth, Mermaid CLI resolution order, SVG validation steps, status semantics, always-written file list, response construction, and test counts), added five new accuracy items covering rendering modes, the build manifest, unique output directories, the builder review endpoints, and the Phase 0 test report, and closed the previously unread Mermaid diagram items by validating both remaining blocks (now PASS).
 
 ---
 
@@ -913,8 +944,8 @@ The following questions were identified during validation and could not be answe
 | Q1 | What n8n version is currently installed? The docs cite 1.123.106 from the project specification, but no lock file or npm entry confirms this. | `01_PROJECT_OVERVIEW.md` section 5 | Run `npx n8n --version` and update the technology stack table. |
 | Q2 | What is the exact JSON error envelope n8n returns to the webhook caller when node 2 (Ollama HTTP request) or node 3 (code node) throws? | `04_WORKFLOW_AND_API.md` section 10 | Trigger each failure deliberately (stop Ollama; send malformed JSON) and capture the HTTP response body. Update the error responses section. |
 | Q3 | Does n8n's httpRequest v4.2 node relay an HTTP 400 response body from the Python builder verbatim, or does it wrap it in its own error structure? | `04_WORKFLOW_AND_API.md` section 10 | Send a deliberately invalid `/build` request via n8n node 4 and inspect the caller's response. |
-| Q4 | Sections 11 (Data Flow Diagram) and 13 (Error Handling Flowchart) of `02_SYSTEM_ARCHITECTURE.md` were not read during this validation due to the file read limit. Are those Mermaid blocks syntactically correct? | `02_SYSTEM_ARCHITECTURE.md` sections 11, 13 | Open the file in a Mermaid-aware renderer (e.g., the n8n editor, VS Code Mermaid extension, or mermaid.live) and confirm both diagrams render without errors. |
-| Q5 | The `zip/` directory exists at the project root but is not listed in the repository structure table in `01_PROJECT_OVERVIEW.md`. Is it gitignored? What is its purpose? | `01_PROJECT_OVERVIEW.md` section 6 | Check `.gitignore` for the `zip/` entry and add a one-line description to the repository structure table if it is used for review archives. |
-| Q6 | The mmdc subprocess uses `timeout=120` (2 minutes), but the architecture timing table documents "5–30 s" for Mermaid CLI. Should the timeout value be documented explicitly? | `02_SYSTEM_ARCHITECTURE.md` section 8 | Add a note to the timing table stating the subprocess timeout is 120 s, distinct from the typical duration of 5–30 s. |
+| Q4 | ~~Sections 11 and 13 Mermaid syntax~~ **Resolved:** the data flow diagram was updated and re-checked during the Phase 0 documentation refresh (new builder nodes for validation, mode classification, and manifest write; `build_manifest.json` node in the output layer). | `02_SYSTEM_ARCHITECTURE.md` sections 11, 13 | No further action; re-render if the diagram is edited again. |
+| Q5 | ~~`zip/` purpose~~ **Resolved:** `.gitignore` contains `/zip/`; the directory is the gitignored output location for review archives and is not part of the tracked tree. | `01_PROJECT_OVERVIEW.md` section 6 | Optional: keep the repository structure table focused on tracked files, as it now is. |
+| Q6 | ~~mmdc timeout documentation~~ **Resolved:** the refreshed architecture document states the subprocess timeouts explicitly (120 s for mmdc, 180 s for render.js) alongside the typical durations. | `02_SYSTEM_ARCHITECTURE.md` sections 6 and 10.7 | No further action. |
 | Q7 | The `model` field supports any locally installed Ollama model (not just the two documented ones). Should the documentation note this more explicitly to help developers who have other models installed? | `04_WORKFLOW_AND_API.md` section 7 | Add a brief note that any model name from `ollama list` is valid in the `model` field. |
 | Q8 | The n8n workflow activation note ("workflow is imported with `active: false`") appears in three separate documents. Is there a risk that a developer activates the workflow and starts using the production URL unintentionally, changing the security posture? | `03_INSTALLATION_AND_SETUP.md` section 6, `04_WORKFLOW_AND_API.md` section 3 | No code change required. The documentation already explains the difference. Consider adding a one-line caution that the production URL binds to `localhost:5678` and is accessible to any process on the machine once activated. |

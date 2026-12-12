@@ -1,9 +1,9 @@
 # Visual Learning Automation Studio — MVP Project Overview
 
-**Document version:** Stage 1 — Repository Inspection  
-**Branch inspected:** master  
-**Commits inspected:** `bb9ba56`, `5e68a75` (HEAD)  
-**Inspection date:** 2026-12-11
+**Document version:** Stage 1 — Repository Inspection, refreshed for Phase 0 corrections  
+**Branch inspected:** phase/0-corrections  
+**Commits inspected:** `9b197f4`, `b4172e4` (HEAD)  
+**Inspection date:** 2026-12-11; refreshed 2026-12-12
 
 ---
 
@@ -88,30 +88,33 @@ Visual-Learning-Automation-Studio-MVP/
 ├── .gitignore                        # Excludes /output/ and /node_modules/
 ├── .agents/
 │   └── tasks/
-│       └── mvp-output-rendering/
-│           ├── review.json           # Automated review result (APPROVED)
-│           ├── review.md             # Detailed review report (Pass 2)
-│           ├── run_pipeline.py       # One-shot pipeline runner for manual testing
-│           └── test_payload.json     # Minimal valid payload for testing
-├── docs/                             # Documentation (created in Stage 1)
-│   └── 01_PROJECT_OVERVIEW.md        # This document
+│       ├── mvp-output-rendering/
+│       │   ├── review.json           # Automated review result (APPROVED)
+│       │   ├── review.md            # Detailed review report (Pass 2)
+│       │   ├── run_pipeline.py      # One-shot pipeline runner for manual testing
+│       │   └── test_payload.json     # Minimal valid payload for testing
+│       └── phase0-corrections/       # Phase 0 test evidence logs and review documents
+├── automation/                      # Development-review automation (scripts, tests, gitignored run state)
+├── docs/                             # Documentation
+│   ├── 01_PROJECT_OVERVIEW.md        # This document
+│   └── phase0/
+│       └── test_execution_report.md  # Phase 0 corrections test report
 ├── node_modules/                     # npm devDependencies (gitignored)
 ├── output/                           # Generated output folders (gitignored)
-├── __pycache__/                      # Python bytecache (not in git)
 ├── local_builder.py                  # Python HTTP builder service
 ├── package.json                      # Node.js devDependencies definition
 ├── package-lock.json                 # Locked npm dependency tree
 ├── prompts.md                        # Prompt library (Ollama, Gemini, Canva, review)
-├── README.md                         # Quick-start and troubleshooting guide
+├── README.md                         # Quick-start and troubleshooting guide (project root)
 ├── render.js                         # Playwright-based PNG/PDF renderer
 ├── sample_request.json               # Example POST body for testing
 ├── start_builder.bat                 # Windows batch launcher for local_builder.py
-├── test_outputs.py                   # Automated output validation test suite
+├── test_outputs.py                   # Output artifact validation suite (22 tests)
+├── test_regression.py                # Builder endpoint and validation regression suite (33 tests)
 └── workflow.json                     # n8n workflow definition (importable)
 ```
 
-**Output folder naming convention:** `output/<slugified-topic>-<YYYYMMDD-HHMMSS>/`  
-Confirmed output folders at inspection time include topics: `rag-architecture`, `how-apis-work`, `machine-learning-basics`, plus `test-missing-svg-warning` and `test-rendering-failure` folders created by the test suite.
+**Output folder naming convention:** `output/<slugified-topic>-<YYYYMMDD-HHMMSS>-<hex6>/`, where the final segment is the first six hex characters of the build's UUID execution ID, so two builds for the same topic never share a folder even within the same second.
 
 ---
 
@@ -147,25 +150,31 @@ A single-file Python HTTP server using the standard library (`http.server`, `pat
 | Method | Path | Description |
 |---|---|---|
 | GET | `/health` | Returns `{"status": "ok", "service": "vlas-builder", "output": "<output_path>"}`. Used for startup verification. |
-| POST | `/build` | Accepts a JSON body ≤ 2 MB, calls `build()`, returns the result. Returns HTTP 400 with `{"status": "error", "error": "<message>"}` on any exception. Returns HTTP 404 for all other paths. |
+| POST | `/build` | Accepts a JSON body ≤ 2 MB, validates it, calls `build()`, and returns the result. Returns HTTP 400 with `{"status": "error", "error": "Validation failed", "details": [{"field": ..., "issue": ...}]}` for invalid payloads, or `{"status": "error", "error": "<message>"}` for any other exception. |
+| POST | `/review/collect` | Runs the automation artifact collector for a given `phase_id` / `execution_id` (both required; missing values return HTTP 400 `{"status": "error"}`). Returns the collected manifest JSON. Body limit 1 MB. |
+| POST | `/review/analyze` | Runs the automation review client and decision engine for a given `phase_id` / `execution_id`. Runs in dry-run mode unless `REVIEW_LIVE_MODE=1` is set in the builder's environment. Body limit 1 MB. |
+| Any | Any other path | Returns HTTP 404. |
 
 **Key functions:**
 
 - `slug(s)` — converts a topic string to a safe filesystem name (alphanumeric and hyphens, max 70 chars).
 - `e(s)` — HTML-escapes a value; used throughout `make_html`.
+- `validate_request(p)` — strict request validation (Phase 0 Fix 3). Checks that the body is a JSON object, that `topic` is a non-blank string of at most 200 characters, that `content` is an object, that the six required content strings are present, non-blank, and within their length caps (300–5000 characters), and that the five content arrays (`key_concepts`, `workflow_steps`, `takeaways`, `interview_questions`, `illustration_prompts`) are lists of 1–10 items with non-blank nested `title`/`explanation`/`description` fields and string members. Returns a list of `{"field", "issue"}` details; an empty list means the payload is valid.
 - `make_html(p, folder)` — generates a self-contained HTML infographic page. Uses `architecture.svg` if present on disk; falls back to a `<pre>` block of the raw Mermaid source. The page targets a 1600 × 900 px canvas (16:9) with inline CSS.
-- `build(p)` — the main processing function. Validates the request, creates a timestamped output folder under `output/`, writes all output files, runs the Mermaid CLI (three-tier fallback), writes `index.html`, and optionally runs `render.js` via Node.js for PNG/PDF. Returns a structured result dict with keys `status`, `folder`, `files`, `rendered`, and `warnings`.
+- `_validate_svg(folder, r)` — validates the generated SVG: existence, non-zero size, `<svg` bytes, and a closing or self-closing marker. An invalid file is deleted and reported as a failure.
+- `_artifact_entry(folder, filename, error)` — builds a manifest entry (`status`, `size_bytes`, `error`) for one artifact; an existing file must be non-zero to be recorded `ok`.
+- `build(p)` — the main processing function. Validates the request, creates a unique output folder (`<slug>-<timestamp>-<hex6>`) under `output/`, writes all source files, runs the Mermaid CLI, writes `index.html`, optionally runs `render.js` for PNG and PDF as two separately tracked outcomes, classifies the rendering mode, and writes `build_manifest.json`. Returns a structured result dict.
 
-**Mermaid CLI resolution (three-tier fallback):**
-1. `shutil.which("mmdc")` — global installation.
-2. `ROOT/node_modules/.bin/mmdc.cmd` or `mmdc` — local npm installation.
+**Mermaid CLI resolution (three-tier fallback, project-local install preferred):**
+1. `ROOT/node_modules/.bin/mmdc.cmd` or `mmdc` — local npm installation (preferred, avoids stale global installs).
+2. `shutil.which("mmdc")` — global installation.
 3. `npx mmdc` — if `npx` is available on PATH.
 
-If none resolves, the `.mmd` source file is preserved and a warning is added.
+If none resolves, the `.mmd` source file is preserved, `architecture.svg` is listed in `missing_artifacts`, and a dependency hint is added. When mmdc runs, the builder pins `PUPPETEER_EXECUTABLE_PATH` to the newest Playwright-managed Chromium unless the user has already set it, so Puppeteer-backed SVG rendering works even when Puppeteer's own Chrome cache is unusable.
 
-**SVG validation:** after generation, checks that the file exists, is non-empty, and contains `<svg` bytes.
+**SVG validation:** after generation, checks that the file exists, is non-empty, contains `<svg` bytes, and carries a closing or self-closing marker; an invalid file is deleted so it is never reported as a produced artifact.
 
-**Playwright rendering:** invoked only when `node` is on PATH and `ROOT/node_modules/playwright` exists. Calls `render.js` as a subprocess with three path arguments. Failure adds a warning and does not abort the build.
+**Playwright rendering:** invoked only when `node` is on PATH and `ROOT/node_modules/playwright` exists. Calls `render.js` as a subprocess with three path arguments. PNG and PDF are tracked as separate outcomes: a valid PNG with a missing or zero-byte PDF leaves the PNG in `files` and reports only the PDF as missing. Any failure adds a warning and a manifest error and does not abort the build.
 
 **Request body schema for `/build`:**
 
@@ -197,15 +206,22 @@ If none resolves, the `.mmd` source file is preserved and a warning is added.
 ```json
 {
   "status": "completed" | "completed_with_warnings",
+  "execution_id": "UUID identifying this build",
   "folder": "absolute path to output folder",
-  "files": ["list of generated filenames"],
+  "files": ["list of generated filenames, ending with build_manifest.json"],
   "rendered": {
     "architecture_svg": true | false,
-    "png_pdf": true | false
+    "infographic_png": true | false,
+    "infographic_pdf": true | false
   },
-  "warnings": ["list of warning strings, empty on clean run"]
+  "warnings": ["list of warning strings, empty on clean run"],
+  "missing_artifacts": ["rendered artifacts that were not produced"],
+  "dependency_hints": ["install/run suggestions for missing tools"],
+  "rendering_mode": "full" | "degraded" | "source_only"
 }
 ```
+
+`status` is `"completed"` only in full mode with no warnings; any warning or a degraded/source-only mode yields `"completed_with_warnings"`.
 
 ---
 
@@ -243,25 +259,24 @@ All fields except `topic` are optional. The `model` field is consumed by the n8n
 
 ---
 
-### 7.5 `test_outputs.py` — Automated Test Suite
+### 7.5 `test_outputs.py` and `test_regression.py` — Automated Test Suites
 
 **Status: Implemented**
 
-A `unittest`-based test suite with nine test cases. The test runner finds the most recent qualifying output folder automatically; tests that require an output folder are skipped (not failed) when none is found.
+Two `unittest`-based suites cover the builder end to end. They were both run against the live builder during the Phase 0 corrections (see `docs/phase0/test_execution_report.md` for the verbatim logs).
 
-| Test name | What it checks |
+**`test_outputs.py` — 22 tests, all passing (`Ran 22 tests in 10.399s — OK`, no skips).** It performs a fresh in-process build and validates every artifact type plus the degraded contracts:
+
+| Test group | What it checks |
 |---|---|
-| `test_all_eight_files_exist` | All 8 expected files are present in the output folder |
-| `test_all_files_nonempty` | All present files have size > 0 |
-| `test_json_valid` | `learning_content.json` parses as a valid JSON dict |
-| `test_mermaid_valid` | `architecture.mmd` contains a known Mermaid diagram keyword |
-| `test_svg_valid` | `architecture.svg` contains `<svg` and is well-formed XML |
-| `test_png_dimensions` | `infographic.png` starts with PNG magic bytes and has non-zero width/height |
-| `test_pdf_valid` | `infographic.pdf` starts with `%PDF` |
-| `test_missing_asset_warning` | `build()` returns non-empty warnings when mmdc is unavailable |
-| `test_rendering_failure_structured_error` | `build()` returns a dict (not an exception) and sets warnings when render.js fails |
+| `TestOutputFiles` (9 tests) | The output folder's files exist and are non-empty; `learning_content.json` parses as JSON; `architecture.mmd` contains a known Mermaid keyword; `architecture.svg` contains `<svg` and parses as well-formed XML; `infographic.png` starts with PNG magic bytes and has non-zero IHDR width/height; `infographic.pdf` starts with `%PDF` |
+| `TestBuildArtifactsAndManifest` (11 tests) | Per-artifact checks for HTML, JSON, Mermaid source, SVG (when present), PNG magic and PDF header (when present); `build_manifest.json` exists, is listed in the response `files`, and carries the required fields with an empty `errors` array in full mode; the output folder name carries the six-hex-character execution suffix; rendered artifacts match the reported rendering mode; source artifacts exist and are non-empty |
+| `TestForcedDegradedModes` (2 tests) | Forced `source_only` build (no mmdc, no Playwright) asserting `completed_with_warnings`, the exact three-artifact `missing_artifacts` set, dependency hints, failed manifest entries, and the manifest `errors` array; and a partial-Playwright build (valid PNG, zero-byte PDF) asserting that only the PDF is reported missing while the PNG stays in `files` and records `ok` with a positive size |
+| Failure-injection tests | `test_missing_asset_warning` (mmdc forced unavailable) and `test_rendering_failure_structured_error` (render.js failure) assert the full degraded contract: warnings, missing-artifact reporting, hints, and failed manifest entries with error strings |
 
-The review (`review.md`) confirms: `Ran 9 tests in 2.543s OK` on HEAD commit `5e68a75`.
+The tool-resolver and render-subprocess seams are patched for the degraded tests, so those contracts are asserted deterministically regardless of the host toolchain.
+
+**`test_regression.py` — 33 tests, all passing (`Ran 33 tests in 77.197s — OK`).** It exercises the HTTP contracts against the running builder: `/health` response fields; `/build` success shape (including `execution_id`, `rendering_mode`, `missing_artifacts`, and `dependency_hints`), unique output folders for consecutive builds, the `<slug>-<YYYYMMDD-HHMMSS>-<hex6>` folder-name pattern, HTTP 400 validation errors with structured `details` (including whitespace-only `topic` and `content.title`), direct `validate_request()` unit cases (missing/oversized topic, non-list `key_concepts`, empty and whitespace-only titles, whitespace-only nested concept and takeaway members, more than ten key concepts), and `/review/collect` plus `/review/analyze` smoke tests (400 on missing IDs, manifest JSON collection, dry-run decision JSON).
 
 ---
 
@@ -296,6 +311,16 @@ Contains artefacts from the AI-assisted development workflow:
 - `review.md` — Pass 2 review document confirming B1 and B2 blockers were resolved.
 - `run_pipeline.py` — a one-shot script that calls `build()` directly with `test_payload.json`, bypassing n8n.
 - `test_payload.json` — a complete, hardcoded payload (Machine Learning Basics topic) for direct builder testing.
+
+A sibling directory, `.agents/tasks/phase0-corrections/`, holds the Phase 0 correction evidence: the three verbatim test logs (`test-outputs-log.txt`, `test-regression-log.txt`, `test-full-cycle-log.txt`) and the independent review documents (`review.json`, `review.md`, verdict APPROVED with three minor non-blocking findings).
+
+### 7.9 `automation/` and `docs/phase0/` — Development Review Automation and Phase 0 Evidence
+
+**Status: Implemented (internal tooling)**
+
+- `automation/` — the development-review automation added for the Kiro → GitHub → ChatGPT review loop: scripts for phase-completion detection, artifact collection, review-client and review-engine decision handling, plus `automation/tests/test_full_cycle.py`, which drives a full simulated review cycle. Its run state (`.logs/`, `.artifacts/`, `.phase_status/`) is gitignored. The builder exposes it over loopback via `/review/collect` and `/review/analyze`, dry-run by default (`REVIEW_LIVE_MODE`).
+- `automation/tests/test_full_cycle.py` — the end-to-end cycle test; its latest run reported 18 PASS / 0 FAIL (phase completion, artifact collection fixture, CHANGES_REQUIRED decision with a correction task, corrections-complete revalidation, APPROVED round 2, and two-round review history).
+- `docs/phase0/test_execution_report.md` — the Phase 0 corrections test report: dependency restoration steps, the three test-suite results, and full-mode build evidence listing the nine files written per build with sizes.
 
 ---
 
@@ -340,20 +365,27 @@ Install with: `npm install` from the project root, then `npx playwright install 
 | JSON validation node (node 3) | ✅ Implemented | 11 required fields checked; array type checks included |
 | Python builder HTTP server (`local_builder.py`) | ✅ Implemented | No external dependencies; binds loopback only |
 | `GET /health` endpoint | ✅ Implemented | Returns service name and output path |
-| `POST /build` endpoint | ✅ Implemented | Validates request, generates all files, returns structured result |
+| `POST /build` endpoint | ✅ Implemented | Strict payload validation with structured `details` on HTTP 400; generates all files; returns mode-aware structured result |
+| `POST /review/collect` and `/review/analyze` endpoints | ✅ Implemented | Loopback-only bridges to the development-review automation scripts; dry-run unless `REVIEW_LIVE_MODE=1` |
 | `learning_content.json` generation | ✅ Implemented | Full payload serialized to JSON |
 | `explanations.md` generation | ✅ Implemented | Markdown document from all content fields |
 | `architecture.mmd` generation | ✅ Implemented | Raw Mermaid diagram source written to disk |
 | `illustration_prompts.md` generation | ✅ Implemented | Numbered prompt list for Gemini handoff |
 | `index.html` generation | ✅ Implemented | Self-contained, inline-CSS 1600×900 px infographic |
-| `architecture.svg` generation | ✅ Implemented | Requires Mermaid CLI; three-tier fallback; SVG validity checked |
-| `infographic.png` generation | ✅ Implemented | Requires Playwright; validates PNG magic bytes and dimensions |
-| `infographic.pdf` generation | ✅ Implemented | Requires Playwright; validates `%PDF` header |
-| Automated test suite (9 tests) | ✅ Implemented | `test_outputs.py`; all 9 pass on HEAD |
+| Strict request validation | ✅ Implemented | Types, required and blank-after-strip values, array shapes and item counts, nested object fields, and length caps enforced before any file is written |
+| Rendering modes (`full` / `degraded` / `source_only`) | ✅ Implemented | Per-artifact SVG/PNG/PDF outcome tracking; a build is `completed` only when all rendered artifacts exist non-empty |
+| Unique output directories | ✅ Implemented | `<slug>-<YYYYMMDD-HHMMSS>-<hex6>` folder names keyed to a UUID execution ID |
+| Per-build manifest | ✅ Implemented | `build_manifest.json` records execution ID, topic, UTC timestamp, rendering mode, per-artifact status/size/error, warnings, and an `errors` array |
+| `architecture.svg` generation | ✅ Implemented | Requires Mermaid CLI; project-local install preferred; SVG validity checked and invalid files removed |
+| `infographic.png` generation | ✅ Implemented | Requires Playwright; PNG magic bytes and IHDR dimensions validated by the test suite |
+| `infographic.pdf` generation | ✅ Implemented | Requires Playwright; `%PDF` header validated by the test suite |
+| Output artifact test suite (`test_outputs.py`) | ✅ Implemented | 22 tests, all passing on the corrections branch |
+| Builder regression suite (`test_regression.py`) | ✅ Implemented | 33 tests, all passing against the live builder |
+| Automation review-cycle test | ✅ Implemented | 18 checks PASS, covering the simulated CHANGES_REQUIRED → APPROVED cycle |
 | Prompt library documentation | ✅ Implemented | `prompts.md` with four templates |
 | Windows batch launcher | ✅ Implemented | `start_builder.bat` |
-| Mermaid CLI fallback chain | ✅ Implemented | Global → local node_modules → npx |
-| Playwright subprocess error handling | ✅ Implemented | Non-zero exit becomes warning; build continues |
+| Mermaid CLI fallback chain | ✅ Implemented | Project-local node_modules → global → npx |
+| Playwright subprocess error handling | ✅ Implemented | Non-zero exit becomes a warning and a manifest error entry; PNG and PDF outcomes tracked separately; build continues |
 | `model` field override in webhook | ✅ Implemented | n8n node 2 reads `$json.body.model`, defaults to `qwen3:4b` |
 | Gemini illustration generation | ⚠️ Manual handoff | Prompts saved to file; no API or browser automation |
 | Canva layout and export | ⚠️ Manual handoff | User follows guidance in `README.md` and `prompts.md` |
@@ -375,7 +407,7 @@ Install with: `npm install` from the project root, then `npx playwright install 
 
 3. **LLM generation time.** At `temperature: 0.25`, `qwen3:4b` on a consumer GPU may take 30–120 seconds per request. The n8n HTTP nodes have a 300 s timeout, but n8n itself may display warnings for long-running executions.
 
-4. **Mermaid diagram quality.** The Mermaid source is generated by the LLM. Complex or malformed diagrams may fail to render, producing a `.mmd` file without an SVG. The fallback `<pre>` block in `index.html` preserves the raw source.
+4. **Mermaid diagram quality.** The Mermaid source is generated by the LLM. Complex or malformed diagrams may fail to render, producing a `.mmd` file without an SVG. The fallback `<pre>` block in `index.html` preserves the raw source, and the missing SVG is reported in `missing_artifacts` and the build manifest.
 
 5. **Playwright Chromium dependency.** PNG/PDF export requires a full Chromium installation (~300 MB). If unavailable, the pipeline produces the HTML and instructs the user to print-to-PDF manually.
 
@@ -387,7 +419,13 @@ Install with: `npm install` from the project root, then `npx playwright install 
 
 9. **Gemini and Canva steps are manual.** The pipeline does not produce final polished infographic images automatically. The Gemini and Canva steps require a human to run them separately.
 
-10. **No input sanitisation beyond HTML escaping.** The `e()` function escapes values for HTML output, but `local_builder.py` does not validate string lengths or character sets beyond what Python's stdlib provides.
+10. **Validation is structural only.** `validate_request()` enforces types, required and non-blank values, array shapes, item counts, nesting, and length caps, and HTML output is escaped — but no semantic or factual validation of the LLM content is performed, and character sets beyond length are unrestricted.
+
+11. **Dependency hints conflate missing tools with failing tools.** When a rendered artifact is missing, an install hint is appended even if the tool resolved and then failed; the per-artifact error in `build_manifest.json` carries the real failure message.
+
+12. **SVG structural validation is substring-based.** `_validate_svg()` checks for `<svg` plus a closing or self-closing marker rather than performing an XML parse, so a truncated SVG containing a self-closing element can pass the builder gate. The test suite's `xml.etree` parse is stricter.
+
+13. **Endpoint smoke tests leave fixture output behind.** The regression suite seeds an automation artifacts fixture and writes real partial-output folders during failure-injection tests; repeated runs accumulate directories under `output/` and `automation/.artifacts/`.
 
 ---
 
@@ -399,9 +437,9 @@ Install with: `npm install` from the project root, then `npx playwright install 
 
 3. **Prompt stability.** The Ollama prompt is embedded as a string literal inside `workflow.json` node 2. A change to the prompt requires editing and re-importing the workflow JSON. There is no prompt versioning mechanism.
 
-4. **Versioning of generated output.** Output folders are named by topic slug and timestamp. There is no manifest or index linking requests to outputs. Finding a specific output later requires scanning folder names manually.
+4. **Cross-request output index.** Each build writes its own `build_manifest.json` recording execution ID, topic, timestamp, rendering mode, and per-artifact statuses, but no index spans all builds; finding a specific output still requires scanning folder names.
 
-5. **Test data determinism.** `test_outputs.py` locates the most recent qualifying output folder automatically. If that folder was generated by a different topic or model run with different content, some structural tests (e.g. `test_mermaid_valid`) might pass on content that was not generated by the current prompt template.
+5. **Test data determinism.** `test_outputs.py` performs a fresh in-process build, so its artifact assertions always target output produced by the current builder; the legacy folder-scanning assertions could still observe an older folder if the fresh build fails, in which case the suite fails rather than passing silently.
 
 6. **n8n webhook URL after activation.** The README notes the production URL is typically `/webhook/visual-learning-studio`, but this depends on the n8n instance's base path configuration. The exact production URL has not been verified against a live n8n instance.
 
@@ -425,14 +463,17 @@ Install with: `npm install` from the project root, then `npx playwright install 
 | `prompts.md` | ✅ Full content read |
 | `README.md` | ✅ Full content read |
 | `test_outputs.py` | ✅ Full content read |
+| `test_regression.py` | ✅ Full content read |
+| `automation/` (scripts and tests) | ✅ Content read during Phase 0 review |
+| `.agents/tasks/phase0-corrections/` (test logs, review documents) | ✅ Full content read |
 | `start_builder.bat` | ✅ Full content read |
 | `.gitignore` | ✅ Full content read |
 | `.agents/tasks/mvp-output-rendering/review.md` | ✅ Full content read |
 | `.agents/tasks/mvp-output-rendering/review.json` | ✅ Full content read |
 | `.agents/tasks/mvp-output-rendering/run_pipeline.py` | ✅ Full content read |
 | `.agents/tasks/mvp-output-rendering/test_payload.json` | ✅ Full content read |
-| `output/` (sample folder listing) | ✅ File inventory of `rag-architecture-20261211-121746` |
-| Git log | ✅ Two commits on master |
+| `output/` (sample folder listing) | ✅ File inventory of full-mode build folders, e.g. `regression-test-topic-20261212-093018-4b68c0` |
+| Git log | ✅ History through the Phase 0 corrections commits (`9b197f4`, `b4172e4`) on `phase/0-corrections` |
 | n8n runtime state | ❌ Not accessible — n8n is a running service; its internal state (imported workflows, active webhooks) cannot be read from the filesystem |
 
 ### Documentation gaps
@@ -446,7 +487,7 @@ Install with: `npm install` from the project root, then `npx playwright install 
 | No installation guide | High | To be addressed in Stage 3 |
 | No API reference document | Medium | To be addressed in Stage 4 |
 | Prompt versioning strategy not defined | Low | Single prompt embedded in workflow JSON |
-| Output folder index / manifest absent | Low | No search mechanism beyond filesystem timestamps |
+| Output folder index absent (per-build manifest exists) | Low | Each build writes `build_manifest.json`; no cross-request index exists yet |
 | Docker / container usage path only briefly noted in README | Low | No detailed container setup documented |
 | `run_pipeline.py` contains hardcoded paths; no cross-machine guidance | Low | Only usable on the original developer's machine as-is |
 | No CHANGELOG or release notes | Low | Two commits; full history is minimal |

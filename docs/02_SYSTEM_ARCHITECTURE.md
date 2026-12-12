@@ -1,9 +1,9 @@
 # Visual Learning Automation Studio — System Architecture
 
-**Document version:** Stage 2 — System Architecture  
-**Branch:** master  
-**Source commits:** `bb9ba56`, `5e68a75` (HEAD)  
-**Authored:** 2026-12-11
+**Document version:** Stage 2 — System Architecture, refreshed for Phase 0 corrections  
+**Branch:** phase/0-corrections  
+**Source commits:** `9b197f4`, `b4172e4` (HEAD)  
+**Authored:** 2026-12-11; refreshed 2026-12-12
 
 ---
 
@@ -204,7 +204,9 @@ A minimal `http.server.HTTPServer` with a single `BaseHTTPRequestHandler`. No th
 | Method | Path | Handler |
 |---|---|---|
 | `GET` | `/health` | Returns `{"status": "ok", "service": "vlas-builder", "output": "<path>"}` |
-| `POST` | `/build` | Calls `build(payload)`, returns result or error |
+| `POST` | `/build` | Validates the payload, calls `build(payload)`, returns the result or a structured error |
+| `POST` | `/review/collect` | Runs the automation artifact collector for the given `phase_id`/`execution_id` (1 MB body cap; HTTP 400 when either ID is missing) |
+| `POST` | `/review/analyze` | Runs the automation review client and decision engine; dry-run unless `REVIEW_LIVE_MODE=1` (1 MB body cap; HTTP 400 when either ID is missing) |
 | Any | Any other path | Returns HTTP 404 |
 
 **Key internal functions:**
@@ -212,11 +214,15 @@ A minimal `http.server.HTTPServer` with a single `BaseHTTPRequestHandler`. No th
 | Function | Responsibility |
 |---|---|
 | `slug(s)` | Converts topic string to safe filesystem name (alphanumeric + hyphens, max 70 chars) |
+| `validate_request(p)` | Strict payload validation: object shape, non-blank strings with length caps, list-of-object array fields with 1–10 items, nested field checks. Returns a list of `{"field", "issue"}` details |
 | `e(s)` | HTML-escapes a value using Python's `html.escape`; used in all HTML output |
 | `make_html(p, folder)` | Builds a self-contained 1600×900 px HTML infographic. Uses `architecture.svg` if present on disk; falls back to a `<pre>` block of raw Mermaid source |
-| `build(p)` | Main processing function: validates payload, creates timestamped output folder, writes all files, invokes Mermaid CLI and optionally Playwright, returns structured result dict |
+| `_resolve_mmdc()` / `_resolve_playwright()` | Resolve the rendering tools at call time (project-local mmdc preferred; Playwright requires node plus the local `node_modules/playwright`) |
+| `_validate_svg(folder, r)` | Validates the generated SVG (existence, non-zero size, `<svg` bytes, closing/self-closing marker) and deletes an invalid file |
+| `_artifact_entry(folder, filename, error)` | Produces one manifest entry (`status`, `size_bytes`, `error`); a file must be non-zero to be `ok` |
+| `build(p)` | Main processing function: validates the payload, creates a unique output folder, writes all source files, renders SVG/PNG/PDF, classifies the rendering mode, writes the build manifest, returns the structured result dict |
 | `H.do_GET` | Handles health-check requests |
-| `H.do_POST` | Reads body (1 byte – 2 MB limit), delegates to `build()`, catches all exceptions and maps them to HTTP 400 |
+| `H.do_POST` | Reads body (1 byte – 2 MB limit for `/build`), delegates to `build()` or the review handlers, catches all exceptions and maps them to HTTP 400 |
 | `H.log_message` | Prefixes all HTTP log lines with `[builder]` |
 
 ---
@@ -390,40 +396,48 @@ The `format: "json"` parameter enables Ollama's native JSON mode, which constrai
 
 ```
 Receive POST body
-  → validate: topic present, content is dict
-  → validate: 11 required content fields present
-  → create output folder: output/<slug>-<timestamp>/
+  → validate_request(): object shape, non-blank strings with length caps,
+    array fields with 1–10 items, nested field checks
+  → validation failure → HTTP 400 with {"status":"error","error":"Validation failed","details":[...]}
+  → create output folder: output/<slug>-<YYYYMMDD-HHMMSS>-<hex6>/  (hex6 from a UUID execution ID)
   → create output/assets/ subdirectory
   → write learning_content.json
   → write architecture.mmd
   → build explanations.md string → write
   → build illustration_prompts.md string → write
-  → resolve Mermaid CLI (3-tier fallback)
-  → if mmdc found: run mmdc subprocess → validate SVG output
+  → resolve Mermaid CLI (project-local → global → npx)
+  → if mmdc found: run mmdc subprocess (timeout 120 s) → validate SVG output
   → build index.html via make_html() → write
-  → check node on PATH and playwright in node_modules
-  → if both present: run render.js subprocess → validate PNG + PDF
-  → collect warnings
-  → return result dict {status, folder, files, rendered, warnings}
+  → resolve Playwright (node on PATH + local node_modules/playwright)
+  → if present: run render.js subprocess (timeout 180 s) → validate PNG and PDF as separate outcomes
+  → classify rendering mode: full / degraded / source_only
+  → populate missing_artifacts and dependency_hints for absent rendered artifacts
+  → set status: completed (full, no warnings) or completed_with_warnings
+  → write build_manifest.json (execution ID, topic, UTC timestamp, mode, per-artifact entries, warnings, errors)
+  → return result dict {status, execution_id, folder, files, rendered, warnings,
+     missing_artifacts, dependency_hints, rendering_mode}
 ```
 
 ### Output folder layout
 
 ```
 output/
-└── <slug>-<YYYYMMDD-HHMMSS>/
+└── <slug>-<YYYYMMDD-HHMMSS>-<hex6>/
     ├── assets/                   (empty directory, reserved for future use)
     ├── learning_content.json     (always written — full payload as JSON)
     ├── architecture.mmd          (always written — Mermaid source from LLM)
     ├── explanations.md           (always written — Markdown explanation document)
     ├── illustration_prompts.md   (always written — numbered prompts for Gemini)
     ├── index.html                (always written — self-contained HTML infographic)
+    ├── build_manifest.json       (always written — per-build manifest, see below)
     ├── architecture.svg          (written if Mermaid CLI available and succeeds)
     ├── infographic.png           (written if Playwright available and succeeds)
     └── infographic.pdf           (written if Playwright available and succeeds)
 ```
 
-Files marked "always written" are guaranteed on any successful `build()` call. The three optional files depend on tool availability.
+Files marked "always written" are guaranteed on any successful `build()` call. The three rendered files depend on tool availability and are individually tracked: a build with a valid PNG but no PDF is a degraded build reporting only the PDF as missing.
+
+**Build manifest (`build_manifest.json`):** every build records its `execution_id`, `topic`, UTC generation `timestamp`, `rendering_mode`, an `artifacts` map with a `status` / `size_bytes` / `error` entry per file, the `warnings` list, and an `errors` array listing `{artifact, error}` for every artifact whose entry is `failed`. An existing-but-zero-byte rendered artifact is recorded `failed`, never `ok`, so the manifest cannot claim a complete export that the disk does not contain.
 
 ### HTML infographic layout
 
@@ -443,21 +457,24 @@ Files marked "always written" are guaranteed on any successful `build()` call. T
 
 No external CSS frameworks, fonts, or JavaScript libraries are referenced — the page renders fully offline.
 
-### Mermaid CLI resolution (three-tier fallback)
+### Mermaid CLI resolution (three-tier fallback, project-local first)
 
 | Tier | Check | Command used |
 |---|---|---|
-| 1 — global | `shutil.which("mmdc")` finds a PATH entry | `mmdc -i .mmd -o .svg -b white` |
-| 2 — local npm | `ROOT/node_modules/.bin/mmdc.cmd` or `mmdc` exists | Same command with absolute path |
+| 1 — local npm | `ROOT/node_modules/.bin/mmdc.cmd` or `mmdc` exists | Same command with absolute path |
+| 2 — global | `shutil.which("mmdc")` finds a PATH entry | `mmdc -i .mmd -o .svg -b white` |
 | 3 — npx | `shutil.which("npx")` succeeds | `npx mmdc -i .mmd -o .svg -b white` |
-| None | All three fail | Warning added; `.mmd` file preserved |
+| None | All three fail | `architecture.svg` added to `missing_artifacts`; `.mmd` preserved; dependency hint added |
+
+The project-local install is preferred over a possibly stale global one. The mmdc subprocess runs with a 120 s timeout. Unless the user has already set `PUPPETEER_EXECUTABLE_PATH`, the builder pins it to the newest Playwright-managed Chromium for the mmdc environment, so Puppeteer-backed rendering works even when Puppeteer's own Chrome cache is unusable.
 
 After Mermaid CLI runs, the builder validates:
 1. `architecture.svg` exists on disk.
 2. File size is greater than zero.
 3. File bytes contain `<svg`.
+4. The bytes contain `</svg>` or a self-closing `/>` marker.
 
-If validation fails, `rendered.architecture_svg` is set to `false` and a warning is added.
+If validation fails, the invalid file is deleted, `rendered.architecture_svg` is set to `false`, a warning is added, and the artifact is reported missing.
 
 ### Playwright rendering
 
@@ -465,7 +482,19 @@ The builder invokes `render.js` only when both conditions are met:
 1. `shutil.which("node")` finds Node.js on PATH.
 2. `ROOT/node_modules/playwright/` exists as a directory.
 
-The subprocess timeout is 180 seconds. Exit code ≠ 0 sets `rendered.png_pdf = false` and adds a warning; the build still completes.
+The subprocess timeout is 180 seconds. PNG and PDF are tracked as separate outcomes: after a successful render.js exit, each file must exist with a non-zero size to count as produced. A valid PNG alongside a missing or zero-byte PDF keeps the PNG in `files` and reports only the PDF as missing; both outcomes are recorded as separate manifest entries with their own error strings. A non-zero render.js exit or a subprocess exception adds warnings and manifest errors but does not abort the build.
+
+### Rendering modes and build status
+
+Every build is classified from the three per-artifact outcomes (`svg_ok`, `png_ok`, `pdf_ok`):
+
+| Mode | Condition | Response `status` |
+|---|---|---|
+| `full` | All three rendered artifacts produced and non-empty | `completed` |
+| `degraded` | At least one but not all of the three produced | `completed_with_warnings` |
+| `source_only` | None of the three produced | `completed_with_warnings` |
+
+The response exposes `rendering_mode`, `missing_artifacts` (the absent rendered artifacts), `dependency_hints` (install/run guidance per missing artifact class), and per-artifact `rendered` booleans (`architecture_svg`, `infographic_png`, `infographic_pdf`). A build is reported `completed` only when every required rendered artifact actually exists on disk with a non-zero size; otherwise the build is `completed_with_warnings` and the missing artifacts are named in the response and recorded as `failed` entries in `build_manifest.json`.
 
 ---
 
@@ -746,19 +775,21 @@ The `response` field is a string, not an object. Node 3 must call `JSON.parse()`
 
 ### 10.6 Python Builder → Filesystem
 
-All writes are synchronous and blocking. The builder uses `Path.write_text()` with `encoding="utf-8"`. JSON files use `json.dumps(..., ensure_ascii=False, indent=2)`.
+All writes are synchronous and blocking. The builder uses `Path.write_text()` with `encoding="utf-8"`. JSON files use `json.dumps(..., ensure_ascii=False, indent=2)`. Each build writes into its own `output/<slug>-<YYYYMMDD-HHMMSS>-<hex6>/` directory, where the hex suffix derives from the build's UUID execution ID, and finishes by writing `build_manifest.json` describing every artifact in that folder.
 
 ### 10.7 Python Builder → Subprocesses
 
 **Mermaid CLI:**  
 Input: `architecture.mmd` (Mermaid source file on disk)  
 Output: `architecture.svg` (written directly to the output folder by mmdc)  
-Validation: existence + size > 0 + `<svg` bytes
+Timeout: 120 s  
+Validation: existence + size > 0 + `<svg` bytes + closing/self-closing marker; an invalid file is deleted and reported missing
 
 **render.js:**  
 Input: `index.html` path, `infographic.png` path, `infographic.pdf` path (passed as CLI arguments)  
 Output: `infographic.png`, `infographic.pdf` (written to paths by Playwright)  
-Validation: existence + size > 0 (checked by both render.js and local_builder.py)
+Timeout: 180 s  
+Validation: existence + size > 0 per artifact (checked by both render.js and `local_builder.py`), tracked as two separate PNG/PDF outcomes
 
 ### 10.8 Python Builder → n8n (Node 4) response
 
@@ -769,26 +800,36 @@ Validation: existence + size > 0 (checked by both render.js and local_builder.py
 ```json
 {
   "status": "completed" | "completed_with_warnings",
-  "folder": "/absolute/path/to/output/<slug>-<timestamp>",
+  "execution_id": "UUID identifying the build",
+  "folder": "/absolute/path/to/output/<slug>-<timestamp>-<hex6>",
   "files": ["learning_content.json", "explanations.md", "architecture.mmd",
             "illustration_prompts.md", "index.html", "architecture.svg",
-            "infographic.png", "infographic.pdf"],
+            "infographic.png", "infographic.pdf", "build_manifest.json"],
   "rendered": {
     "architecture_svg": true | false,
-    "png_pdf": true | false
+    "infographic_png": true | false,
+    "infographic_pdf": true | false
   },
-  "warnings": ["array of warning strings, empty on clean run"]
+  "warnings": ["array of warning strings, empty on clean run"],
+  "missing_artifacts": ["rendered artifacts absent from this build"],
+  "dependency_hints": ["install/run guidance for missing tools"],
+  "rendering_mode": "full" | "degraded" | "source_only"
 }
 ```
+
+The `files` array lists only the artifacts actually produced by the build; rendered artifacts appear in it only when they exist with a non-zero size.
 
 **Body (error):**
 
 ```json
 {
   "status": "error",
-  "error": "descriptive error message"
+  "error": "descriptive error message",
+  "details": [{"field": "...", "issue": "..."}]
 }
 ```
+
+The `details` array is present only for validation failures, where it lists every offending field with a plain-language issue.
 
 ---
 
@@ -818,17 +859,20 @@ flowchart LR
     subgraph builder_layer["File Generation Layer"]
         direction TB
         B1["POST /build<br/>Python HTTPServer"]
-        B2["slug() + mkdir<br/>timestamped folder"]
-        B3["write_text()<br/>5 core files"]
-        B4["mmdc subprocess<br/>SVG rendering"]
-        B5["make_html()<br/>index.html"]
-        B6["render.js subprocess<br/>PNG + PDF"]
-        B1 --> B2 --> B3 --> B4 --> B5 --> B6
+        B2["validate_request()<br/>strict payload checks"]
+        B3["slug() + mkdir<br/>unique folder + hex6 suffix"]
+        B4["write_text()<br/>source files"]
+        B5["mmdc subprocess<br/>SVG rendering"]
+        B6["make_html()<br/>index.html"]
+        B7["render.js subprocess<br/>PNG + PDF as separate outcomes"]
+        B8["mode classification<br/>full / degraded / source_only"]
+        B9["write build_manifest.json<br/>per-artifact status + errors"]
+        B1 --> B2 --> B3 --> B4 --> B5 --> B6 --> B7 --> B8 --> B9
     end
 
     subgraph output_layer["Output Layer"]
         direction TB
-        OUT_DIR["output/&lt;slug&gt;-&lt;timestamp&gt;/"]
+        OUT_DIR["output/&lt;slug&gt;-&lt;timestamp&gt;-&lt;hex6&gt;/"]
         F1["learning_content.json ✅"]
         F2["explanations.md ✅"]
         F3["architecture.mmd ✅"]
@@ -837,6 +881,7 @@ flowchart LR
         F6["architecture.svg ⚙️"]
         F7["infographic.png ⚙️"]
         F8["infographic.pdf ⚙️"]
+        F9["build_manifest.json ✅"]
         OUT_DIR --- F1
         OUT_DIR --- F2
         OUT_DIR --- F3
@@ -845,6 +890,7 @@ flowchart LR
         OUT_DIR --- F6
         OUT_DIR --- F7
         OUT_DIR --- F8
+        OUT_DIR --- F9
     end
 
     subgraph manual_layer["Manual Handoff (not automated)"]
@@ -855,8 +901,8 @@ flowchart LR
     I1 --> N1
     N2 <-->|POST /api/generate<br/>← {response: JSON string}| O1
     N3 -->|{topic, level, ..., content}| N4
-    B6 --> OUT_DIR
-    N4 <-->|POST /build<br/>← {status, folder, files}| B1
+    B9 --> OUT_DIR
+    N4 <-->|POST /build<br/>← {status, execution_id, folder, files,<br/>rendering_mode, missing_artifacts}| B1
     N4 -->|HTTP 200 response| I1
 
     F4 -.->|manual copy-paste| M1
@@ -894,8 +940,9 @@ flowchart LR
 | mmdc not installed | Warning added; `rendered.architecture_svg = false` | Build completes with warnings |
 | mmdc produces invalid SVG | Warning added; `rendered.architecture_svg = false` | Build completes with warnings |
 | mmdc subprocess timeout (120 s) | Exception caught; warning added | Build completes with warnings |
-| Playwright not installed | Warning added; `rendered.png_pdf = false` | Build completes with warnings |
-| render.js exits non-zero | Warning added; `rendered.png_pdf = false` | Build completes with warnings |
+| Playwright not installed | Warning + dependency hint added; `rendered.infographic_png` and `rendered.infographic_pdf` set to `false`; both artifacts listed in `missing_artifacts` and as failed manifest entries | Build completes with warnings |
+| render.js exits non-zero | Warning added; PNG and PDF each recorded as failed outcomes with their own manifest error strings | Build completes with warnings |
+| Rendered artifact present but zero bytes | Manifest entry recorded `failed` ("exists but is empty"); artifact reported missing | Build completes with warnings |
 | render.js timeout (180 s) | Exception caught; warning added | Build completes with warnings |
 | Filesystem write failure | Uncaught exception propagates to `do_POST`, returns HTTP 400 | Surfaced through n8n |
 
@@ -903,7 +950,7 @@ flowchart LR
 
 The Python builder distinguishes two outcome levels:
 
-1. **Hard failure** (`status: "error"`, HTTP 400): missing required fields, invalid payload structure, filesystem errors. The pipeline cannot continue.
+1. **Hard failure** (`status: "error"`, HTTP 400): invalid payload structure — types, blank values, wrong array shapes, over-length fields — or filesystem errors. Validation failures return `{"status": "error", "error": "Validation failed", "details": [{"field", "issue"}]}` naming each offending field. The pipeline cannot continue.
 2. **Soft failure** (`status: "completed_with_warnings"`): rendering tools unavailable or producing invalid output. The core files are written; the caller receives `warnings` explaining what was skipped.
 
 n8n does not apply this two-tier logic itself; it treats any non-2xx response from the builder as an execution failure.
@@ -924,7 +971,7 @@ There is no automatic retry at any layer:
 
 Content schema validation is performed **twice**:
 1. In n8n node 3 (11 fields + 5 array checks): prevents malformed data reaching the builder.
-2. In Python `build()` (same 11 fields): provides defence-in-depth in case the builder is called directly (e.g. via `run_pipeline.py`), bypassing n8n.
+2. In Python `build()` via `validate_request()` (types, blank-after-strip values, array shapes and 1–10 item counts, nested object fields, and length caps): provides defence-in-depth in case the builder is called directly (e.g. via `run_pipeline.py` or the `/build` endpoint), bypassing n8n.
 
 This redundancy is intentional; the two layers have different callers.
 
@@ -1078,9 +1125,10 @@ The Python builder applies the following input controls:
 
 | Control | Location | What it checks |
 |---|---|---|
-| Body size limit | `do_POST` | 1 byte to 2 MB |
-| Payload structure | `build()` | `topic` present; `content` is a dict |
-| Required field presence | `build()` | 11 named fields |
+| Body size limit | `do_POST` | 1 byte to 2 MB (1 MB for the review endpoints) |
+| Payload structure | `validate_request()` | Body is a JSON object; `topic` a non-blank string ≤ 200 chars; `content` an object |
+| Required field presence and types | `validate_request()` | Six required content strings present, non-blank, within caps (300–5000 chars) |
+| Array shape and item counts | `validate_request()` | Five content arrays are lists with 1–10 items; nested `title`/`explanation`/`description` fields and array members are non-blank strings |
 | HTML escaping | `e()` / `make_html()` | All content values escaped before HTML output |
 
 The n8n validation node adds:
@@ -1123,7 +1171,7 @@ Generated content is written to the `output/` folder and displayed in the HTML i
 
 ## 16. Implemented vs. Planned Architecture Summary
 
-### Implemented architecture (current state on HEAD `5e68a75`)
+### Implemented architecture (current state on HEAD `b4172e4`, branch `phase/0-corrections`)
 
 | Capability | Component | Evidence |
 |---|---|---|
@@ -1131,13 +1179,19 @@ Generated content is written to the `output/` folder and displayed in the HTML i
 | Ollama LLM content generation | `workflow.json` node 2 | `format:json`, `stream:false`, 300 s timeout |
 | JSON schema validation | `workflow.json` node 3 | 11-field + 5-array checks |
 | Builder relay | `workflow.json` node 4 | 300 s timeout; response relayed to caller |
-| HTTP builder service | `local_builder.py` | `HTTPServer` on `127.0.0.1:8765`; `/health` + `/build` |
-| Core file generation (5 files) | `local_builder.py` `build()` | Always produced on valid request |
-| SVG rendering (Mermaid CLI) | `local_builder.py` 3-tier fallback | Optional; warning on failure |
+| HTTP builder service | `local_builder.py` | `HTTPServer` on `127.0.0.1:8765`; `/health`, `/build`, `/review/collect`, `/review/analyze` |
+| Strict request validation | `local_builder.py` `validate_request()` | Types, blank values, array shapes, nesting, length caps; HTTP 400 with `details` |
+| Core file generation (6 files incl. manifest) | `local_builder.py` `build()` | Always produced on a valid request |
+| Unique output directories | `local_builder.py` `build()` | `<slug>-<timestamp>-<hex6>` folders keyed to a UUID execution ID |
+| SVG rendering (Mermaid CLI) | `local_builder.py` local-first fallback | Optional; warning + manifest error on failure |
 | HTML infographic | `local_builder.py` `make_html()` | Inline CSS; SVG-or-pre fallback |
-| PNG + PDF rendering | `render.js` + `local_builder.py` | Optional; warning on failure |
-| Output validation checks | `local_builder.py` | SVG validity; PNG/PDF size checks |
-| Automated test suite | `test_outputs.py` | 9 tests; all pass on HEAD |
+| PNG + PDF rendering | `render.js` + `local_builder.py` | Optional; PNG and PDF tracked as separate outcomes |
+| Rendering modes and status | `local_builder.py` `build()` | `full` / `degraded` / `source_only`; `completed` only when all rendered artifacts exist non-empty |
+| Output validation checks | `local_builder.py` | SVG validity; PNG/PDF per-artifact size checks |
+| Per-build manifest | `local_builder.py` `build()` | `build_manifest.json` with execution ID, topic, timestamp, mode, per-artifact entries, warnings, errors |
+| Output artifact test suite | `test_outputs.py` | 22 tests; all pass on the corrections branch |
+| Builder regression suite | `test_regression.py` | 33 tests; all pass against the live builder |
+| Automation review cycle | `automation/tests/test_full_cycle.py` | 18 checks PASS (CHANGES_REQUIRED → APPROVED, two-round history) |
 | Windows batch launcher | `start_builder.bat` | Double-click launcher |
 | Direct pipeline runner | `.agents/tasks/.../run_pipeline.py` | Bypasses n8n for testing |
 
@@ -1147,7 +1201,7 @@ Generated content is written to the `output/` folder and displayed in the HTML i
 |---|---|---|
 | Automated Gemini image generation | 🔲 Planned, manual handoff | Prompts saved; no API or browser automation |
 | Canva Free Autofill automation | 🔲 Planned, manual handoff | Layout guidance in `README.md`; no automation |
-| ChatGPT review automation | 🔲 Planned, manual handoff | Prompt template in `prompts.md`; no automation |
+| Live ChatGPT review automation | 🔲 Partially implemented | Local review automation with a dry-run default exists (`automation/` + builder review endpoints); no live external AI provider call is wired |
 | Retry logic (Ollama or builder) | 🔲 Not planned for MVP | Known limitation |
 | Authentication on endpoints | 🔲 Explicitly out of scope | Loopback-only access accepted |
 | Docker / container support | 🔲 Not planned for MVP | README notes host-network considerations |
@@ -1157,7 +1211,7 @@ Generated content is written to the `output/` folder and displayed in the HTML i
 | Structured logging / log files | 🔲 Not planned for MVP | stdout text only |
 | Health check watchdog | 🔲 Not planned for MVP | `/health` exists but no caller |
 | Prompt versioning | 🔲 Not planned for MVP | Prompt embedded in `workflow.json` |
-| Output manifest / index | 🔲 Not planned for MVP | Filesystem timestamps used for navigation |
+| Cross-request output index | 🔲 Not planned for MVP | Per-build manifests exist inside each output folder; no index spans builds |
 
 ---
 
