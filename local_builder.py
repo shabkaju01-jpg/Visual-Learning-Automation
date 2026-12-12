@@ -51,6 +51,31 @@ def _mmdc_env():
     return None
 
 
+def _resolve_mmdc():
+    """Resolve the Mermaid CLI. Returns an argv list, or None when unavailable.
+
+    The project-local install is preferred over a stale global one.
+    """
+    for candidate in (ROOT / "node_modules" / ".bin" / "mmdc.cmd",
+                      ROOT / "node_modules" / ".bin" / "mmdc"):
+        if candidate.exists():
+            return [str(candidate)]
+    found = shutil.which("mmdc")
+    if found:
+        return [found]
+    if shutil.which("npx"):
+        return ["npx", "mmdc"]
+    return None
+
+
+def _resolve_playwright():
+    """Return the node executable path when the local Playwright install is usable, else None."""
+    node = shutil.which("node")
+    if node and (ROOT / "node_modules" / "playwright").exists():
+        return node
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Fix 3 — comprehensive request validation
 # ---------------------------------------------------------------------------
@@ -63,12 +88,19 @@ def validate_request(p):
     """
     errors = []
 
+    def _bad_str(v):
+        # A string that is missing, non-string, or blank after stripping is invalid.
+        return (not isinstance(v, str)) or v.strip() == ""
+
     def _str(field, value, required=True, max_len=None):
-        if value is None or value == "":
+        if value is None:
             if required:
                 errors.append({"field": field, "issue": "required and must be a non-empty string"})
         elif not isinstance(value, str):
             errors.append({"field": field, "issue": "must be a string"})
+        elif value.strip() == "":
+            if required:
+                errors.append({"field": field, "issue": "required and must be a non-empty string"})
         elif max_len and len(value) > max_len:
             errors.append({"field": field, "issue": f"must not exceed {max_len} characters"})
 
@@ -118,9 +150,9 @@ def validate_request(p):
             if not isinstance(item, dict):
                 errors.append({"field": f"content.key_concepts[{i}]", "issue": "must be an object"})
                 continue
-            if not item.get("title") or not isinstance(item.get("title"), str):
+            if _bad_str(item.get("title")):
                 errors.append({"field": f"content.key_concepts[{i}].title", "issue": "must be a non-empty string"})
-            if not item.get("explanation") or not isinstance(item.get("explanation"), str):
+            if _bad_str(item.get("explanation")):
                 errors.append({"field": f"content.key_concepts[{i}].explanation", "issue": "must be a non-empty string"})
             if "example" in item and not isinstance(item["example"], str):
                 errors.append({"field": f"content.key_concepts[{i}].example", "issue": "must be a string"})
@@ -131,27 +163,27 @@ def validate_request(p):
             if not isinstance(item, dict):
                 errors.append({"field": f"content.workflow_steps[{i}]", "issue": "must be an object"})
                 continue
-            if not item.get("title") or not isinstance(item.get("title"), str):
+            if _bad_str(item.get("title")):
                 errors.append({"field": f"content.workflow_steps[{i}].title", "issue": "must be a non-empty string"})
-            if not item.get("description") or not isinstance(item.get("description"), str):
+            if _bad_str(item.get("description")):
                 errors.append({"field": f"content.workflow_steps[{i}].description", "issue": "must be a non-empty string"})
 
     # takeaways
     if _list("content.takeaways", c.get("takeaways"), required=True, min_items=1, max_items=10):
         for i, item in enumerate(c.get("takeaways", [])):
-            if not item or not isinstance(item, str):
+            if _bad_str(item):
                 errors.append({"field": f"content.takeaways[{i}]", "issue": "must be a non-empty string"})
 
     # interview_questions
     if _list("content.interview_questions", c.get("interview_questions"), required=True, min_items=1, max_items=10):
         for i, item in enumerate(c.get("interview_questions", [])):
-            if not item or not isinstance(item, str):
+            if _bad_str(item):
                 errors.append({"field": f"content.interview_questions[{i}]", "issue": "must be a non-empty string"})
 
     # illustration_prompts
     if _list("content.illustration_prompts", c.get("illustration_prompts"), required=True, min_items=1, max_items=10):
         for i, item in enumerate(c.get("illustration_prompts", [])):
-            if not item or not isinstance(item, str):
+            if _bad_str(item):
                 errors.append({"field": f"content.illustration_prompts[{i}]", "issue": "must be a non-empty string"})
 
     return errors
@@ -215,7 +247,11 @@ article{background:white;border:1px solid #dbe3ef;border-radius:10px;padding:12p
 def _artifact_entry(folder, filename, error=None):
     p = folder / filename
     if p.exists():
-        return {"status": "ok", "size_bytes": p.stat().st_size, "error": None}
+        size = p.stat().st_size
+        if size > 0:
+            return {"status": "ok", "size_bytes": size, "error": None}
+        return {"status": "failed", "size_bytes": 0,
+                "error": error or f"{filename} exists but is empty (0 bytes)"}
     return {"status": "failed" if error else "skipped", "size_bytes": 0, "error": error}
 
 
@@ -281,66 +317,35 @@ def build(p):
     }
 
     # --- Mermaid CLI resolution (project-local install preferred over global) ---
-    _use_npx = False
-    m = None
-    local_mmdc = ROOT / "node_modules" / ".bin" / "mmdc.cmd"
-    local_mmdc_nix = ROOT / "node_modules" / ".bin" / "mmdc"
-    if local_mmdc.exists() or local_mmdc_nix.exists():
-        m = str(local_mmdc) if local_mmdc.exists() else str(local_mmdc_nix)
-    else:
-        m = shutil.which("mmdc")
-    if not m:
-        if shutil.which("npx"):
-            _use_npx = True
-        # else: neither m nor npx
-
+    mmdc_cmd = _resolve_mmdc()
     svg_error = None
-    if _use_npx:
-        try:
-            x = subprocess.run(
-                ["npx", "mmdc", "-i", str(folder / "architecture.mmd"),
-                 "-o", str(folder / "architecture.svg"), "-b", "white"],
-                capture_output=True, text=True, timeout=120, env=_mmdc_env(),
-            )
-            if x.returncode == 0:
-                ok = _validate_svg(folder, r)
-                r["rendered"]["architecture_svg"] = ok
-                if not ok:
-                    svg_error = "SVG validation failed (see warnings)"
-            else:
-                r["rendered"]["architecture_svg"] = False
-                r["warnings"].append("Mermaid error (npx): " + x.stderr[-350:])
-                svg_error = "Mermaid CLI (npx) exited with error: " + x.stderr[-200:]
-        except Exception as ex:
-            r["rendered"]["architecture_svg"] = False
-            r["warnings"].append("npx mmdc failed: " + str(ex))
-            svg_error = str(ex)
-    elif m:
-        try:
-            x = subprocess.run(
-                [m, "-i", str(folder / "architecture.mmd"),
-                 "-o", str(folder / "architecture.svg"), "-b", "white"],
-                capture_output=True, text=True, timeout=120, env=_mmdc_env(),
-            )
-            if x.returncode == 0:
-                ok = _validate_svg(folder, r)
-                r["rendered"]["architecture_svg"] = ok
-                if not ok:
-                    svg_error = "SVG validation failed (see warnings)"
-            else:
-                r["rendered"]["architecture_svg"] = False
-                r["warnings"].append("Mermaid error: " + x.stderr[-350:])
-                svg_error = "Mermaid CLI exited with error: " + x.stderr[-200:]
-        except Exception as ex:
-            r["rendered"]["architecture_svg"] = False
-            r["warnings"].append("mmdc failed: " + str(ex))
-            svg_error = str(ex)
-    else:
+    if mmdc_cmd is None:
         r["rendered"]["architecture_svg"] = False
         r["warnings"].append("mmdc not found — SVG not generated; source .mmd saved")
         r["missing_artifacts"].append("architecture.svg")
         r["dependency_hints"].append("mmdc not found — run: npm install  (then optionally: npm install -g @mermaid-js/mermaid-cli)")
         svg_error = "mmdc not available"
+    else:
+        label = " ".join(mmdc_cmd[:2]) if len(mmdc_cmd) > 1 else mmdc_cmd[0]
+        try:
+            x = subprocess.run(
+                mmdc_cmd + ["-i", str(folder / "architecture.mmd"),
+                             "-o", str(folder / "architecture.svg"), "-b", "white"],
+                capture_output=True, text=True, timeout=120, env=_mmdc_env(),
+            )
+            if x.returncode == 0:
+                ok = _validate_svg(folder, r)
+                r["rendered"]["architecture_svg"] = ok
+                if not ok:
+                    svg_error = "SVG validation failed (see warnings)"
+            else:
+                r["rendered"]["architecture_svg"] = False
+                r["warnings"].append("Mermaid error (%s): %s" % (label, x.stderr[-350:]))
+                svg_error = "Mermaid CLI exited with error: " + x.stderr[-200:]
+        except Exception as ex:
+            r["rendered"]["architecture_svg"] = False
+            r["warnings"].append(label + " failed: " + str(ex))
+            svg_error = str(ex)
     if r["rendered"].get("architecture_svg"):
         r["files"].append("architecture.svg")
 
@@ -349,13 +354,14 @@ def build(p):
     if "index.html" not in r["files"]:
         r["files"].append("index.html")
 
-    # --- Playwright rendering ---
-    node = shutil.which("node")
-    playwright_dir = ROOT / "node_modules" / "playwright"
+    # --- Playwright rendering (PNG and PDF are tracked as separate outcomes) ---
+    node = _resolve_playwright()
+    png_ok = False
+    pdf_ok = False
     png_error = None
     pdf_error = None
 
-    if node and playwright_dir.exists():
+    if node:
         try:
             x = subprocess.run(
                 [node, str(ROOT / "render.js"),
@@ -364,29 +370,27 @@ def build(p):
                  str(folder / "infographic.pdf")],
                 capture_output=True, text=True, timeout=180,
             )
-            r["rendered"]["png_pdf"] = x.returncode == 0
             if x.returncode == 0:
                 png = folder / "infographic.png"
                 pdf = folder / "infographic.pdf"
-                files_ok = png.exists() and png.stat().st_size > 0 and pdf.exists() and pdf.stat().st_size > 0
-                if files_ok:
-                    r["files"] += ["infographic.png", "infographic.pdf"]
-                else:
-                    r["rendered"]["png_pdf"] = False
-                    r["warnings"].append("Playwright produced invalid output (files missing or empty)")
-                    png_error = "Playwright output invalid"
-                    pdf_error = "Playwright output invalid"
+                png_ok = png.exists() and png.stat().st_size > 0
+                pdf_ok = pdf.exists() and pdf.stat().st_size > 0
+                invalid = [name for name, ok in (("infographic.png", png_ok), ("infographic.pdf", pdf_ok)) if not ok]
+                if invalid:
+                    r["warnings"].append("Playwright produced invalid output (missing or empty: " + ", ".join(invalid) + ")")
+                if not png_ok:
+                    png_error = "Playwright output invalid: infographic.png missing or empty"
+                if not pdf_ok:
+                    pdf_error = "Playwright output invalid: infographic.pdf missing or empty"
             else:
                 r["warnings"].append("Playwright error: " + x.stderr[-350:])
                 png_error = "Playwright exited with error: " + x.stderr[-200:]
                 pdf_error = png_error
         except Exception as ex:
-            r["rendered"]["png_pdf"] = False
             r["warnings"].append("render.js failed: " + str(ex))
             png_error = str(ex)
             pdf_error = str(ex)
     else:
-        r["rendered"]["png_pdf"] = False
         r["warnings"].append("Playwright not installed — PNG/PDF not generated; open HTML and print to PDF")
         r["missing_artifacts"] += ["infographic.png", "infographic.pdf"]
         r["dependency_hints"].append(
@@ -395,13 +399,19 @@ def build(p):
         png_error = "Playwright not available"
         pdf_error = "Playwright not available"
 
+    r["rendered"]["infographic_png"] = png_ok
+    r["rendered"]["infographic_pdf"] = pdf_ok
+    if png_ok:
+        r["files"].append("infographic.png")
+    if pdf_ok:
+        r["files"].append("infographic.pdf")
+
     # Fix 2 — rendering mode and status
     svg_ok = r["rendered"].get("architecture_svg", False)
-    png_pdf_ok = r["rendered"].get("png_pdf", False)
 
-    if svg_ok and png_pdf_ok:
+    if svg_ok and png_ok and pdf_ok:
         r["rendering_mode"] = "full"
-    elif not svg_ok and not png_pdf_ok:
+    elif not svg_ok and not png_ok and not pdf_ok:
         # Only source files generated — check if even HTML is present
         r["rendering_mode"] = "source_only"
     else:
@@ -440,12 +450,20 @@ def build(p):
             "illustration_prompts.md": _artifact_entry(folder, "illustration_prompts.md"),
             "index.html":              _artifact_entry(folder, "index.html"),
             "architecture.svg":        _artifact_entry(folder, "architecture.svg", error=svg_error if not svg_ok else None),
-            "infographic.png":         _artifact_entry(folder, "infographic.png", error=png_error if not png_pdf_ok else None),
-            "infographic.pdf":         _artifact_entry(folder, "infographic.pdf", error=pdf_error if not png_pdf_ok else None),
+            "infographic.png":         _artifact_entry(folder, "infographic.png", error=png_error if not png_ok else None),
+            "infographic.pdf":         _artifact_entry(folder, "infographic.pdf", error=pdf_error if not pdf_ok else None),
             "build_manifest.json":      {"status": "ok", "size_bytes": 0, "error": None},
         },
         "warnings": list(r["warnings"]),
-        "errors": [],
+        "errors": [
+            {"artifact": name, "error": entry["error"]}
+            for name, entry in {
+                "architecture.svg": _artifact_entry(folder, "architecture.svg", error=svg_error if not svg_ok else None),
+                "infographic.png": _artifact_entry(folder, "infographic.png", error=png_error if not png_ok else None),
+                "infographic.pdf": _artifact_entry(folder, "infographic.pdf", error=pdf_error if not pdf_ok else None),
+            }.items()
+            if entry["status"] == "failed"
+        ],
     }
     manifest_path = folder / "build_manifest.json"
     # Write the manifest, then converge the self-referencing size entry so the

@@ -173,6 +173,13 @@ class TestBuildEndpoint(unittest.TestCase):
         self.assertEqual(code, 400, f"Expected HTTP 400 for empty topic, got {code}")
         self.assertEqual(data.get("status"), "error")
 
+    def test_whitespace_topic_returns_400(self):
+        payload = {**MINIMAL_PAYLOAD, "topic": "   "}
+        code, data = _post("/build", payload)
+        self.assertEqual(code, 400, f"Expected HTTP 400 for whitespace-only topic, got {code}")
+        self.assertEqual(data.get("status"), "error")
+
+
     def test_key_concepts_as_string_returns_400(self):
         import copy
         payload = copy.deepcopy(MINIMAL_PAYLOAD)
@@ -188,6 +195,15 @@ class TestBuildEndpoint(unittest.TestCase):
         code, data = _post("/build", payload)
         self.assertEqual(code, 400, f"Expected HTTP 400 for empty content.title, got {code}")
         self.assertEqual(data.get("status"), "error")
+
+    def test_whitespace_content_title_returns_400(self):
+        import copy
+        payload = copy.deepcopy(MINIMAL_PAYLOAD)
+        payload["content"]["title"] = " \n\t "
+        code, data = _post("/build", payload)
+        self.assertEqual(code, 400, f"Expected HTTP 400 for whitespace-only content.title, got {code}")
+        self.assertEqual(data.get("status"), "error")
+
 
     def test_validation_error_has_details_field(self):
         import copy
@@ -291,6 +307,89 @@ class TestBuildWithoutServer(unittest.TestCase):
         errors = validate_request(p)
         self.assertTrue(any(e["field"] == "content.key_concepts" for e in errors),
                         "Must reject key_concepts with > 10 items")
+
+    def test_validate_whitespace_topic_rejected(self):
+        import sys, copy
+        sys.path.insert(0, str(ROOT))
+        from local_builder import validate_request
+        p = copy.deepcopy(MINIMAL_PAYLOAD)
+        p["topic"] = "   "
+        errors = validate_request(p)
+        self.assertTrue(any(e["field"] == "topic" for e in errors),
+                        "Must reject a whitespace-only topic")
+
+    def test_validate_whitespace_title_rejected(self):
+        import sys, copy
+        sys.path.insert(0, str(ROOT))
+        from local_builder import validate_request
+        p = copy.deepcopy(MINIMAL_PAYLOAD)
+        p["content"]["title"] = "  "
+        errors = validate_request(p)
+        self.assertTrue(any(e["field"] == "content.title" for e in errors),
+                        "Must reject a whitespace-only content.title")
+
+    def test_validate_whitespace_nested_member_rejected(self):
+        import sys, copy
+        sys.path.insert(0, str(ROOT))
+        from local_builder import validate_request
+        p = copy.deepcopy(MINIMAL_PAYLOAD)
+        p["content"]["key_concepts"][0]["title"] = " "
+        p["content"]["takeaways"][0] = "\t"
+        errors = validate_request(p)
+        fields = [e["field"] for e in errors]
+        self.assertIn("content.key_concepts[0].title", fields,
+                      "Must reject a whitespace-only nested concept title")
+        self.assertIn("content.takeaways[0]", fields,
+                      "Must reject a whitespace-only takeaway item")
+
+
+class TestReviewEndpoints(unittest.TestCase):
+    """Fix 7 — /review/collect and /review/analyze contract smoke tests (dry-run)."""
+
+    PHASE_ID = "phase0-endpoint-smoke"
+
+    @classmethod
+    def setUpClass(cls):
+        if not _is_builder_running():
+            raise unittest.SkipTest("Builder not running on port 8765 — start local_builder.py first")
+
+    def test_review_collect_requires_phase_and_execution_ids(self):
+        code, data = _post("/review/collect", {"phase_id": "", "execution_id": ""})
+        self.assertEqual(code, 400, f"Expected HTTP 400 for missing ids, got {code}")
+        self.assertEqual(data.get("status"), "error")
+
+    def test_review_analyze_requires_phase_and_execution_ids(self):
+        code, data = _post("/review/analyze", {"phase_id": "", "execution_id": ""})
+        self.assertEqual(code, 400, f"Expected HTTP 400 for missing ids, got {code}")
+        self.assertEqual(data.get("status"), "error")
+
+    def test_review_collect_returns_manifest_json(self):
+        """Pre-seed the artifacts manifest so collect hits its idempotent skip path."""
+        import uuid
+        exec_id = str(uuid.uuid4())
+        exec_dir = ROOT / "automation" / ".artifacts" / exec_id
+        exec_dir.mkdir(parents=True, exist_ok=True)
+        (exec_dir / "manifest.json").write_text(json.dumps({
+            "execution_id": exec_id,
+            "phase_id": self.PHASE_ID,
+            "collected_at": "2026-12-12T00:00:00+00:00",
+            "artifacts": {},
+        }), encoding="utf-8")
+        code, data = _post("/review/collect", {"phase_id": self.PHASE_ID, "execution_id": exec_id})
+        self.assertEqual(code, 200, f"Expected HTTP 200 from /review/collect, got {code}. Response: {data}")
+        self.assertEqual(data.get("execution_id"), exec_id,
+                         "collect must return the collected manifest JSON with execution_id")
+        self.assertIn("artifacts", data, "collect response must carry the manifest artifacts map")
+
+    def test_review_analyze_returns_decision_json(self):
+        import uuid
+        exec_id = str(uuid.uuid4())
+        code, data = _post("/review/analyze", {"phase_id": self.PHASE_ID, "execution_id": exec_id})
+        self.assertEqual(code, 200, f"Expected HTTP 200 from /review/analyze, got {code}. Response: {data}")
+        self.assertIn("decision", data, "analyze must return the review decision object")
+        self.assertIn(data.get("decision"), ("APPROVED", "CHANGES_REQUIRED"),
+                      f"decision must be APPROVED or CHANGES_REQUIRED, got {data.get('decision')}")
+        self.assertIn("execution_id", data)
 
 
 if __name__ == "__main__":

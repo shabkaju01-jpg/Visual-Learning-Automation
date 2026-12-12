@@ -180,6 +180,8 @@ class TestBuildArtifactsAndManifest(unittest.TestCase):
                 self.assertTrue(p.exists(), f"{name} missing in full mode")
                 self.assertGreater(p.stat().st_size, 0, f"{name} empty in full mode")
                 self.assertEqual(manifest["artifacts"][name]["status"], "ok")
+            self.assertEqual(manifest["errors"], [],
+                             "full-mode manifest must record no errors")
         else:
             self.assertEqual(result["status"], "completed_with_warnings",
                              "degraded/source_only builds must report completed_with_warnings")
@@ -301,11 +303,9 @@ class TestOutputFiles(unittest.TestCase):
     def test_missing_asset_warning(self):
         """build() should report a warning when mmdc is unavailable / SVG is absent."""
         _add_root_to_path()
-        from local_builder import build
         import shutil
         import tempfile
         import pathlib
-        import tempfile
 
         payload = {
             "topic": "Test Missing SVG Warning",
@@ -324,32 +324,44 @@ class TestOutputFiles(unittest.TestCase):
 
         import local_builder as lb
 
-        # Patch shutil.which so mmdc is not found globally, and patch lb.ROOT to a
-        # temp directory that has no node_modules so the local-path fallback also fails.
-        orig_which_fn = shutil.which
+        # Force the mmdc-unavailable path by patching the resolver, and keep the
+        # build output out of the real output/ tree.
         orig_root = lb.ROOT
-
-        def patched_which(name):
-            if name == "mmdc":
-                return None  # simulate mmdc absent globally
-            return orig_which_fn(name)
+        orig_out = lb.OUT
+        orig_resolve_mmdc = lb._resolve_mmdc
 
         with tempfile.TemporaryDirectory() as tmp:
             lb.ROOT = pathlib.Path(tmp)
             lb.OUT = pathlib.Path(tmp) / "output"
-            shutil.which = patched_which
+            lb._resolve_mmdc = lambda: None
             try:
                 result = lb.build(payload)
+                manifest = json.loads(
+                    (Path(result["folder"]) / "build_manifest.json").read_text(encoding="utf-8")
+                )
             finally:
-                shutil.which = orig_which_fn
                 lb.ROOT = orig_root
-                lb.OUT = orig_root / "output"
+                lb.OUT = orig_out
+                lb._resolve_mmdc = orig_resolve_mmdc
 
         self.assertIn("warnings", result, "Result must have a 'warnings' key")
         self.assertTrue(len(result["warnings"]) > 0, "Warnings list must be non-empty when mmdc is absent")
         # At least one warning must mention svg, mmdc, or Mermaid
         relevant = [w for w in result["warnings"] if any(kw.lower() in w.lower() for kw in ["mmdc", "svg", "mermaid"])]
         self.assertTrue(len(relevant) > 0, f"No warning mentions mmdc/svg/Mermaid. Got: {result['warnings']}")
+        # Degraded contract for the missing artifact
+        self.assertEqual(result["status"], "completed_with_warnings",
+                         "a build with a missing rendered artifact must report completed_with_warnings")
+        self.assertIn("architecture.svg", result["missing_artifacts"],
+                      "architecture.svg must be listed in missing_artifacts when mmdc is unavailable")
+        hints = " ".join(result["dependency_hints"]).lower()
+        self.assertIn("mmdc", hints, f"dependency_hints must explain the mmdc install: {result['dependency_hints']}")
+        svg_entry = manifest["artifacts"]["architecture.svg"]
+        self.assertEqual(svg_entry["status"], "failed", "manifest must mark the absent SVG failed")
+        self.assertTrue(svg_entry["error"], "failed manifest entry must carry an error string")
+        self.assertTrue(any(e["artifact"] == "architecture.svg" for e in manifest["errors"]),
+                        f"manifest errors must include architecture.svg: {manifest['errors']}")
+
 
     def test_rendering_failure_structured_error(self):
         """When render.js is called with an invalid HTML path, build() must return structured output."""
@@ -399,9 +411,139 @@ class TestOutputFiles(unittest.TestCase):
 
         self.assertIsInstance(result, dict, "build() must return a dict, not raise")
         self.assertIn("status", result, "Result must have 'status' key")
-        self.assertIn(result["status"], ["error", "completed_with_warnings"], f"Unexpected status: {result['status']}")
+        self.assertEqual(result["status"], "completed_with_warnings",
+                         "a rendering failure must yield completed_with_warnings, not 'completed'")
         self.assertIn("warnings", result, "Result must have 'warnings' key")
         self.assertGreater(len(result["warnings"]), 0, "warnings must be non-empty on rendering failure")
+        for name in ("infographic.png", "infographic.pdf"):
+            self.assertIn(name, result["missing_artifacts"],
+                          f"{name} must be reported missing after a render.js failure")
+            self.assertNotIn(name, result["files"],
+                             f"{name} must not be claimed as produced after a render.js failure")
+        hints = " ".join(result["dependency_hints"]).lower()
+        self.assertIn("playwright", hints,
+                      f"dependency_hints must explain the Playwright failure: {result['dependency_hints']}")
+        manifest = json.loads((Path(result["folder"]) / "build_manifest.json").read_text(encoding="utf-8"))
+        for name in ("infographic.png", "infographic.pdf"):
+            entry = manifest["artifacts"][name]
+            self.assertEqual(entry["status"], "failed", f"manifest must mark {name} failed after a render failure")
+            self.assertTrue(entry["error"], f"manifest entry for {name} must carry an error string")
+            self.assertTrue(any(e["artifact"] == name for e in manifest["errors"]),
+                            f"manifest errors must include {name}")
+
+
+class TestForcedDegradedModes(unittest.TestCase):
+    """Force the degraded/source_only branches regardless of the host environment.
+
+    Tool resolution is patched so these contracts are asserted end to end even on
+    machines where mmdc and Playwright are installed (full mode).
+    """
+
+    def _payload(self):
+        return {
+            "topic": "Forced Degraded Mode Coverage",
+            "level": "Beginner",
+            "content": {
+                "title": "Forced Degraded", "subtitle": "Patch-driven",
+                "learning_objective": "Assert the degraded contract deterministically.",
+                "introduction": "Tool resolution is patched so rendering fails.",
+                "key_concepts": [{"title": "A", "explanation": "B", "example": "C"}],
+                "workflow_steps": [{"title": "S1", "description": "D1"}],
+                "real_world_example": "Example.", "takeaways": ["T1"],
+                "interview_questions": ["Q1?"],
+                "mermaid_diagram": "graph LR\n  A --> B",
+                "illustration_prompts": ["Prompt 1"],
+            },
+        }
+
+    def _build_with(self, resolve_mmdc, resolve_playwright, fake_run=None):
+        import local_builder as lb
+        import subprocess
+        import tempfile
+        import pathlib
+
+        orig_root, orig_out = lb.ROOT, lb.OUT
+        orig_mmdc, orig_pw = lb._resolve_mmdc, lb._resolve_playwright
+        orig_run = subprocess.run
+
+        lb._resolve_mmdc = resolve_mmdc
+        lb._resolve_playwright = resolve_playwright
+        if fake_run is not None:
+            subprocess.run = fake_run
+        with tempfile.TemporaryDirectory() as tmp:
+            lb.ROOT = pathlib.Path(tmp)
+            lb.OUT = pathlib.Path(tmp) / "output"
+            try:
+                result = lb.build(self._payload())
+                manifest = json.loads((Path(result["folder"]) / "build_manifest.json").read_text(encoding="utf-8"))
+            finally:
+                lb.ROOT, lb.OUT = orig_root, orig_out
+                lb._resolve_mmdc, lb._resolve_playwright = orig_mmdc, orig_pw
+                subprocess.run = orig_run
+        return result, manifest
+
+    def test_source_only_contract_when_no_render_tools_resolve(self):
+        """No mmdc and no Playwright: source_only status, missing list, hints, failed manifest entries."""
+        result, manifest = self._build_with(lambda: None, lambda: None)
+
+        self.assertEqual(result["rendering_mode"], "source_only")
+        self.assertEqual(result["status"], "completed_with_warnings",
+                         "source_only builds must never report a plain 'completed' export")
+        self.assertEqual(set(result["missing_artifacts"]),
+                         {"architecture.svg", "infographic.png", "infographic.pdf"})
+        hints = " ".join(result["dependency_hints"]).lower()
+        self.assertIn("mmdc", hints, f"hints must explain the mmdc install: {result['dependency_hints']}")
+        self.assertIn("playwright", hints, f"hints must explain the Playwright install: {result['dependency_hints']}")
+        for name in ("architecture.svg", "infographic.png", "infographic.pdf"):
+            self.assertNotIn(name, result["files"], f"{name} must not be claimed in files")
+            entry = manifest["artifacts"][name]
+            self.assertEqual(entry["status"], "failed", f"manifest entry for {name} must be failed")
+            self.assertTrue(entry["error"], f"manifest entry for {name} must carry an error")
+        self.assertEqual({e["artifact"] for e in manifest["errors"]},
+                         {"architecture.svg", "infographic.png", "infographic.pdf"},
+                         f"manifest errors must list every failed artifact: {manifest['errors']}")
+        for name in SOURCE_ARTIFACTS:
+            self.assertIn(name, result["files"], f"{name} must still be produced in source_only mode")
+            self.assertEqual(manifest["artifacts"][name]["status"], "ok")
+
+    def test_partial_playwright_output_reports_only_the_missing_artifact(self):
+        """render.js succeeds with a valid PNG but a zero-byte PDF: only the PDF is reported missing."""
+        import subprocess
+
+        def fake_run(cmd, **kwargs):
+            class _R:
+                returncode = 0
+                stdout = ""
+                stderr = ""
+
+            if any("render.js" in str(c) for c in cmd):
+                Path(cmd[3]).write_bytes(b"\x89PNG-fake-but-nonempty")
+                Path(cmd[4]).write_bytes(b"")  # zero-byte PDF
+            return _R()
+
+        result, manifest = self._build_with(lambda: None, lambda: "node", fake_run=fake_run)
+
+        self.assertEqual(result["rendering_mode"], "degraded",
+                         "an SVG miss with rendered PNG/PDF inputs must classify as degraded")
+        self.assertEqual(result["status"], "completed_with_warnings")
+        self.assertIn("infographic.png", result["files"],
+                      "a valid rendered PNG must remain in the reported files")
+        self.assertNotIn("infographic.png", result["missing_artifacts"],
+                         "a valid on-disk PNG must never be reported missing")
+        self.assertEqual(set(result["missing_artifacts"]),
+                         {"architecture.svg", "infographic.pdf"})
+        hints = " ".join(result["dependency_hints"]).lower()
+        self.assertIn("playwright", hints)
+        self.assertIn("mmdc", hints)
+        self.assertEqual(manifest["artifacts"]["infographic.png"]["status"], "ok")
+        self.assertGreater(manifest["artifacts"]["infographic.png"]["size_bytes"], 0)
+        pdf_entry = manifest["artifacts"]["infographic.pdf"]
+        self.assertEqual(pdf_entry["status"], "failed",
+                         "a zero-byte rendered artifact must be recorded as failed, not ok")
+        self.assertTrue(pdf_entry["error"], "the failed PDF entry must carry an error string")
+        self.assertEqual({e["artifact"] for e in manifest["errors"]},
+                         {"architecture.svg", "infographic.pdf"},
+                         f"manifest errors must list exactly the failed artifacts: {manifest['errors']}")
 
 
 if __name__ == "__main__":

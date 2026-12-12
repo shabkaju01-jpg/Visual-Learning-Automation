@@ -44,27 +44,48 @@ Verbatim stdout/stderr for each run is preserved under
 
 ### 1. Output artifact suite — `py -3.11 test_outputs.py`
 
-Result: **Ran 20 tests — OK (0 failures, 0 skips).**
+Result: **Ran 22 tests — OK (0 failures, 0 skips).**
 
 Covers all six artifact types end to end for a fresh build:
 `learning_content.json` (JSON), `architecture.mmd` (Mermaid source), `architecture.svg`
 (SVG), `index.html` (HTML), `infographic.png` (PNG, magic-byte and IHDR dimension
 checks), `infographic.pdf` (PDF header check), plus `build_manifest.json` field/status
-validation, output-folder hex-suffix naming, mmdc-absent warning behavior, and
-structured handling of a render.js failure.
+validation (including an empty `errors` array in full mode), output-folder hex-suffix
+naming, and failure-injection tests. The injection tests patch the builder's tool
+resolvers and/or the render subprocess, so they assert the degraded contract
+deterministically:
+`test_missing_asset_warning` (mmdc forced unavailable) asserts
+`completed_with_warnings`, `architecture.svg` in `missing_artifacts`, an mmdc install
+hint, a failed manifest entry with an error string, and that artifact listed in the
+manifest `errors` array; `test_rendering_failure_structured_error` (render.js failure)
+asserts the same contract for `infographic.png`/`infographic.pdf`; and
+`TestForcedDegradedModes` adds two patch-driven tests that run regardless of the host
+toolchain — a forced `source_only` build (no mmdc, no Playwright) asserting the full
+missing-artifact/hint/failed-manifest contract for all three rendered artifacts, and a
+partial-Playwright run (valid PNG, zero-byte PDF) asserting that only the PDF is
+reported missing while the valid PNG stays in `files`, the PDF manifest entry is
+`failed` (not `ok` with 0 bytes), and the manifest `errors` array lists exactly the
+failed artifacts.
 Verbatim log: `.agents/tasks/phase0-corrections/test-outputs-log.txt`
 
 ### 2. Builder regression suite — `py -3.11 test_regression.py`
 
-Result: **Ran 24 tests — OK (0 failures, 0 skips).**
+Result: **Ran 33 tests — OK (0 failures, 0 skips).**
 
 Covers `/health` (200, `status`, `service`, `output`) and `/build` contracts
 (200 for a valid payload, `status` starting with `completed`, response keys
 `status/execution_id/folder/files/rendered/warnings/rendering_mode/missing_artifacts/
 dependency_hints`), unique output folders for consecutive builds, folder-name pattern
 `<slug>-<YYYYMMDD-HHMMSS>-<hex6>`, 400 validation errors with structured
-`details` entries, and direct `validate_request()` unit cases (missing topic, oversized
-topic, non-list key_concepts, empty title, >10 key concepts, valid payload).
+`details` entries — including whitespace-only `topic` and whitespace-only
+`content.title` over HTTP — and direct `validate_request()` unit cases (missing topic,
+oversized topic, non-list key_concepts, empty title, whitespace-only topic/title,
+whitespace-only nested concept title and takeaway item, >10 key concepts, valid
+payload). A new `TestReviewEndpoints` class smoke-tests the preserved `/review/collect`
+and `/review/analyze` contracts: missing `phase_id`/`execution_id` returns 400 with
+`{"status": "error"}`, `/review/collect` returns the collected manifest JSON
+(exercised through its idempotent skip path), and `/review/analyze` returns the
+dry-run decision object with `decision` ∈ {APPROVED, CHANGES_REQUIRED}.
 Verbatim log: `.agents/tasks/phase0-corrections/test-regression-log.txt`
 
 ### 3. Automation review cycle — `py -3.11 automation\tests\test_full_cycle.py`
@@ -98,7 +119,9 @@ The corresponding `build_manifest.json` records `rendering_mode: "full"`,
 an ISO-8601 UTC timestamp, per-artifact `status/size_bytes/error` entries that are all
 `ok`, and empty `warnings`/`errors`, matching the HTTP response `status: "completed"`.
 
-Degraded behavior is exercised by `test_missing_asset_warning` and
-`test_rendering_failure_structured_error` in the output suite, which force mmdc
-absence and a render.js failure and assert warnings, missing-artifact reporting, and a
-non-`completed` final status.
+Degraded behavior is asserted deterministically by `test_missing_asset_warning`,
+`test_rendering_failure_structured_error`, and the two `TestForcedDegradedModes`
+tests (forced `source_only`, and partial Playwright output with a zero-byte PDF) in
+the output suite; these force tool-resolution/render failures and assert
+`completed_with_warnings`, `missing_artifacts`, `dependency_hints`, failed manifest
+entries, and the manifest `errors` array, as described in section 1.
