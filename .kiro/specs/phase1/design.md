@@ -4,7 +4,7 @@
 **Phase:** 1 — Gemini Image Generation
 **Technology stack:** Python 3.11+, `google-genai` SDK (optional), `local_builder.py` HTTP server
 **Date:** 2025-07
-**Revision:** 3 — addresses design review findings N-01 through N-05 (Revision 2 review)
+**Revision:** 4 — addresses design review findings F-01 through F-05 (Revision 3 review)
 
 ---
 
@@ -76,15 +76,15 @@ All domain exceptions inherit from a common base `ImageGenerationError(Exception
 |---|---|
 | `ImageGenerationError` | Base class; never raised directly |
 | `GeminiDependencyError(ImageGenerationError)` | `google-genai` not installed |
-| `GeminiAuthError(ImageGenerationError)` | API key rejected (HTTP 401/403, no billing language) |
-| `GeminiBillingError(ImageGenerationError)` | Billing not enabled (error message contains billing language AND matching HTTP status) |
-| `GeminiRateLimitError(ImageGenerationError)` | Transient rate limit (HTTP 429, retryable) |
+| `GeminiAuthError(ImageGenerationError)` | API key rejected (HTTP 401/403, **no** billing language in message) |
+| `GeminiBillingError(ImageGenerationError)` | Billing not enabled (message contains billing-specific language AND HTTP status is 401, 403, or 429) |
+| `GeminiRateLimitError(ImageGenerationError)` | Transient rate limit (HTTP 429, retryable, no billing language) |
 | `GeminiTimeoutError(ImageGenerationError)` | Request exceeded 90-second timeout |
 | `GeminiAPIError(ImageGenerationError)` | Any other non-retryable API error; carries `status_code` and `message` |
 | `ImageValidationError(ImageGenerationError)` | Returned bytes fail magic-byte, size, or dimension check |
 | `ManualImageError(ImageGenerationError)` | Supplied base64 is malformed or decoded bytes fail validation |
 
-The distinction between `GeminiBillingError` and `GeminiRateLimitError` is determined by inspecting both the HTTP status code and the error message string. A billing error requires **both** billing-related language in the message **and** a matching HTTP status code. A `429` without billing language is a retryable rate-limit error. See the error mapping code in the `GeminiImageProvider` section for the exact parenthesised guard expression.
+The distinction between `GeminiBillingError` and `GeminiAuthError` is determined by inspecting both the HTTP status code and the error message string. The billing keyword set is `{"billing", "upgrade", "enable billing"}`. The word `"permission"` is **not** in this set — it appears in standard authentication-failure messages (e.g., HTTP 403 "Permission denied" for a revoked key) and must not trigger `GeminiBillingError`. A billing error requires **both** a billing-specific keyword in the message **and** a matching HTTP status code (401, 403, or 429).
 
 ---
 
@@ -106,7 +106,9 @@ class ImageGenerationConfig:
 
 **Validation in `config.py`:**
 
-- `model` must be in `{"gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image"}`. An unrecognised value is logged at WARNING and replaced with the default.
+- `model` must be in `{"gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image"}`.
+  - Note: `gemini-2.5-flash-image` is intentionally excluded. The feasibility research (Section 1) documents it as a legacy model with a recommended migration path to `gemini-3.1-flash-lite-image`. It is not disabled at the API level but is omitted from VLAS to steer users toward current models.
+  - An unrecognised value is logged at WARNING and replaced with the default.
 - `image_size` must be in `{"1K", "2K", "4K", "8K"}`. Invalid value → WARNING, reset to `"1K"`.
 - `aspect_ratio` must be in `{"1:1", "4:3", "16:9", "3:2", "2:3", "3:4", "4:5", "5:4", "9:16", "21:9"}`. Invalid value → WARNING, reset to `"4:3"`.
 - `max_retries` and `request_timeout_secs` and `total_timeout_secs` are parsed as `int`; non-integer values fall back to defaults silently.
@@ -163,17 +165,34 @@ Using `Protocol` (structural subtyping) rather than an ABC lets all three provid
 **Constructor** `__init__(self, config: ImageGenerationConfig)`:
 
 1. Attempts `from google import genai` inside the constructor body. Raises `GeminiDependencyError` if the import fails.
-2. Constructs `genai.Client()` using `config.api_key`. The SDK's `Client` constructor accepts `api_key` as a keyword argument according to the SDK documentation (confirmed in feasibility research Section 11, where the env-var-free example uses `genai.Client()` with no args, implying the constructor does accept explicit credentials). Guard the construction:
+2. Constructs `genai.Client()` using `config.api_key`. The feasibility research (Section 11) shows the env-var-based path: `genai.Client()` with no args. Whether the SDK accepts `api_key` as a constructor keyword argument is **unverified** in the research. The design attempts the keyword form first with a `TypeError` fallback:
+
    ```python
    try:
        self._client = genai.Client(api_key=config.api_key)
    except TypeError:
-       # SDK version does not accept api_key kwarg; fall back to env var
+       # SDK version does not accept api_key kwarg.
+       # Set the env var so the SDK reads it from the environment.
+       # This permanently mutates os.environ for the process lifetime.
+       # This is intentional: the key should remain available for all
+       # subsequent SDK calls in this process. Under tests that inject a
+       # fake key via ImageGenerationConfig while GEMINI_API_KEY is unset,
+       # this fallback will set GEMINI_API_KEY in the test process
+       # environment — test cases that rely on GEMINI_API_KEY being absent
+       # must run before any GeminiImageProvider construction, or use
+       # unittest.mock.patch.dict(os.environ, clear=True) to isolate.
        import os as _os
-       _os.environ.setdefault("GEMINI_API_KEY", config.api_key)
-       self._client = genai.Client()
+       _os.environ["GEMINI_API_KEY"] = config.api_key
+       try:
+           self._client = genai.Client()
+       except Exception as inner:
+           raise GeminiDependencyError(
+               f"SDK Client() construction failed after api_key fallback: {inner}"
+           ) from inner
    ```
+
    If this secondary construction also raises, wrap the exception in `GeminiDependencyError` with a message describing the SDK version incompatibility.
+
 3. Stores `config.model`, `config.image_size`, `config.aspect_ratio`.
 
 **`generate(self, prompt: str, index: int) -> bytes`**:
@@ -212,13 +231,26 @@ except Exception as exc:
     status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
     message = str(exc).lower()
 
-    # Billing errors: billing/upgrade/permission language AND matching HTTP status.
-    # Parentheses are required — 'and' binds tighter than 'or' in Python.
-    if (("billing" in message or "upgrade" in message or "permission" in message)
+    # Billing errors: billing-specific keyword AND matching HTTP status.
+    # The keyword set is {"billing", "upgrade", "enable billing"}.
+    # "permission" is intentionally NOT in this set — it is auth language,
+    # not billing language. HTTP 403 with "Permission denied" must raise
+    # GeminiAuthError (a revoked or invalid key), not GeminiBillingError.
+    #
+    # Parentheses on the outer condition are REQUIRED:
+    # Without them, Python's 'and'-before-'or' precedence would parse this as
+    # ("billing" in message) OR ("upgrade" in message) OR
+    # ("enable billing" in message AND status in (...))
+    # which raises GeminiBillingError for ANY error mentioning "billing" or
+    # "upgrade" regardless of its HTTP status code — including retryable
+    # rate-limit errors that mention quota upgrade paths.
+    BILLING_KEYWORDS = {"billing", "upgrade", "enable billing"}
+    if (any(kw in message for kw in BILLING_KEYWORDS)
             and status in (401, 403, 429)):
         raise GeminiBillingError(str(exc)) from exc
 
-    # Auth errors: 401/403 without billing language
+    # Auth errors: 401/403 without billing language (e.g., "Permission denied",
+    # "User does not have permission", "Unauthenticated", "Unauthorized").
     if status in (401, 403) or "unauthenticated" in message or "unauthorized" in message:
         raise GeminiAuthError(str(exc)) from exc
 
@@ -234,8 +266,6 @@ except Exception as exc:
     raise GeminiAPIError(message=str(exc), status_code=status) from exc
 ```
 
-**Critical: the outer parentheses on the billing guard are required.** Without them, Python's operator precedence (`and` binds tighter than `or`) parses the condition as `("billing" in message) or ("upgrade" in message) or ("permission" in message and status in (401, 403, 429))`, which raises `GeminiBillingError` for any error mentioning "billing" or "upgrade" regardless of its HTTP status — including retryable rate-limit errors whose message text happens to mention quota upgrade paths.
-
 The `generate` method never swallows exceptions: it always either returns bytes or raises a domain exception.
 
 **`provider_name`**: `"gemini"`
@@ -248,6 +278,7 @@ The `generate` method never swallows exceptions: it always either returns bytes 
 - `images` is the list of base64 strings from the request's `manual_images` field.
 - Each entry is decoded eagerly at construction time with `base64.b64decode` and stored as `list[bytes]`.
 - Malformed base64 raises `ManualImageError` immediately (fail fast before any build work starts).
+- **Note:** Under the revised design (Finding F-03), `validate_request()` already validates base64 syntax before this constructor is called. `ManualImageError` from the constructor can still be raised in tests or if the request bypasses validation, but the production path guarantees base64 syntax is valid before the constructor runs.
 
 **`generate(self, prompt: str, index: int) -> bytes`**:
 - Returns `self._images[index - 1]` if the index is within bounds.
@@ -382,6 +413,11 @@ if time.monotonic() - start_time > self._config.total_timeout_secs:
     # Use prompts[i - 1:] with start=i to include the current prompt
     # (i is 1-indexed from enumerate(prompts, start=1), so i-1 is the
     # 0-indexed position of the current prompt in the list).
+    attempted_count = i - 1  # number of images processed before budget exceeded
+    logger.warning(
+        f"Image generation total budget exceeded after {attempted_count} image(s); "
+        f"marking remaining {len(prompts) - attempted_count} image(s) as failed."
+    )
     for remaining_i, remaining_prompt in enumerate(prompts[i - 1:], start=i):
         results.append({
             "index": remaining_i,
@@ -395,6 +431,15 @@ if time.monotonic() - start_time > self._config.total_timeout_secs:
 ```
 
 **Why `prompts[i - 1:]` and not `prompts[i:]`:** The outer loop uses `enumerate(prompts, start=1)`, so `i` is 1-indexed. When budget is exceeded at the start of iteration `i`, the current prompt (at 0-indexed position `i - 1`) has not yet been appended to `results`. `prompts[i:]` would start from the **next** prompt, silently dropping the prompt that triggered the budget check from the results list. `prompts[i - 1:]` correctly starts from the current prompt.
+
+**Timeout-retry interaction with the total budget:**
+
+Both `GeminiTimeoutError` and `GeminiRateLimitError` are retried by `_call_with_retry`. With the default configuration (90-second `request_timeout_secs`, 3 `max_retries`, 1+2+4s backoff), a single image that times out every attempt consumes 90+1+90+2+90+4+90 = 367 seconds of wall-clock time — 67 seconds more than the default 300-second total budget. When this happens:
+- The total budget guard fires at the start of the **next** loop iteration (not mid-call).
+- All remaining images (including the one at the current iteration when the guard fires) are recorded as `status: "failed"`, `reason: "generation_budget_exceeded"`.
+- A WARNING-level log is emitted stating how many images were attempted before the budget was exhausted.
+
+This is correct system-level behaviour, but operators must be aware that one slow image request can silently consume the full budget for the build. The recommended configuration is `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS >= request_timeout_secs × (max_retries + 1)` to give every image a fair independent attempt. With defaults that is `90 × 4 = 360` seconds, slightly above the 300-second default, so operators running with default settings and experiencing timeouts should increase `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS` to at least 400 seconds.
 
 **Per-image loop:**
 ```python
@@ -493,11 +538,55 @@ for attempt in range(max_retries + 1):
         raise   # non-retryable
 ```
 
+Backoff sleeps for attempts 0, 1, 2 are 1s, 2s, 4s respectively (attempt 3 re-raises). With `max_retries=3`, `range(max_retries + 1) = range(4)` gives attempts 0–3; sleep occurs on attempts 0, 1, 2 and re-raise on attempt 3.
+
 **Testability:** `ImageGenerationService` accepts `config` via constructor injection. Provider creation is factored into `_make_provider(request)` which tests can monkeypatch. `ImageValidationService` can be injected as a constructor argument for unit tests that want to bypass validation.
 
 ---
 
 ## Integration Points in `local_builder.py`
+
+### `validate_request()` extension
+
+**Validation of `image_provider` and `manual_images`** is added to `validate_request()` in `local_builder.py`. The key addition relative to Revision 3 is base64 syntax validation for each `manual_images[i]` entry, which ensures that `ManualImageError` from `ManualImageProvider.__init__` is never triggered by a request that passed validation — the 400 response path is now fully realised in `validate_request()`.
+
+```python
+import base64 as _b64
+
+# image_provider (optional)
+image_provider = p.get("image_provider")
+if image_provider is not None:
+    if image_provider not in ("gemini", "manual", "none"):
+        errors.append({"field": "image_provider",
+                        "issue": "must be 'gemini', 'manual', or 'none'"})
+    if image_provider == "manual":
+        mi = p.get("manual_images")
+        if mi is None:
+            errors.append({"field": "manual_images",
+                            "issue": "required when image_provider is 'manual'"})
+        elif not isinstance(mi, list):
+            errors.append({"field": "manual_images", "issue": "must be a list"})
+        elif len(mi) == 0:
+            errors.append({"field": "manual_images",
+                            "issue": "must contain at least one image"})
+        elif len(mi) > 20:
+            errors.append({"field": "manual_images",
+                            "issue": "must not exceed 20 images"})
+        else:
+            for idx, item in enumerate(mi):
+                if not isinstance(item, str) or not item.strip():
+                    errors.append({"field": f"manual_images[{idx}]",
+                                    "issue": "must be a non-empty base64 string"})
+                else:
+                    # Validate base64 syntax (not image content — that is ImageValidationService's job)
+                    try:
+                        _b64.b64decode(item, validate=True)
+                    except Exception:
+                        errors.append({"field": f"manual_images[{idx}]",
+                                        "issue": "must be a valid base64-encoded string"})
+```
+
+This validation layer enforces that only syntactically valid base64 strings reach `ManualImageProvider.__init__`. Downstream image-byte validation (magic bytes, size, pixel dimensions) remains the responsibility of `ImageValidationService` inside `service.run()` and results in per-image manifest failures, not 400 responses.
 
 ### After Mermaid SVG, before `make_html()`
 
@@ -532,39 +621,6 @@ if image_result and image_result.get("manifest_data"):
 ```
 
 This placement is mandatory. The `manifest` variable does not exist before this point — inserting the assignment anywhere earlier causes `NameError: name 'manifest' is not defined`.
-
-### `validate_request()` extension
-
-**Validation of `image_provider` and `manual_images`** is added to `validate_request()` in `local_builder.py`:
-
-```python
-# image_provider (optional)
-image_provider = p.get("image_provider")
-if image_provider is not None:
-    if image_provider not in ("gemini", "manual", "none"):
-        errors.append({"field": "image_provider",
-                        "issue": "must be 'gemini', 'manual', or 'none'"})
-    if image_provider == "manual":
-        mi = p.get("manual_images")
-        if mi is None:
-            errors.append({"field": "manual_images",
-                            "issue": "required when image_provider is 'manual'"})
-        elif not isinstance(mi, list):
-            errors.append({"field": "manual_images", "issue": "must be a list"})
-        elif len(mi) == 0:
-            errors.append({"field": "manual_images",
-                            "issue": "must contain at least one image"})
-        elif len(mi) > 20:
-            errors.append({"field": "manual_images",
-                            "issue": "must not exceed 20 images"})
-        else:
-            for idx, item in enumerate(mi):
-                if not isinstance(item, str) or not item.strip():
-                    errors.append({"field": f"manual_images[{idx}]",
-                                    "issue": "must be a non-empty base64 string"})
-```
-
-**Image-byte validation** (magic bytes, size, dimensions) is **not** performed by `validate_request()`. It occurs per-image inside `service.run()` via `ImageValidationService.validate()`. Failures there result in `status: "failed"`, `reason: "invalid_image"` in the manifest, not a 400 response. The input validation table below reflects this boundary.
 
 ### `make_html()` changes
 
@@ -660,7 +716,10 @@ The key is absent when `image_provider` is `None` or `"none"` (preserving exact 
 `service.run` iterates over an empty list, the loop body never executes, `results = []`, and mode is `"skipped"` (empty prompts — no loop iterations). `image_generation_metadata.json` is written with an empty `images` list. No error.
 
 **`manual_images` list shorter than `illustration_prompts`:**
-`ManualImageProvider.generate` raises `ManualImageError` for the out-of-bounds indices. The service records those as `status: "failed"`, `reason: "no_manual_image_for_index"`. Successfully supplied images are stored. Mode is `"partial"`.
+Under the revised validation (Finding F-03), `validate_request()` accepts a list shorter than `illustration_prompts` — this is allowed by REQ-3. `ManualImageProvider.generate` raises `ManualImageError` for the out-of-bounds indices. The service records those as `status: "failed"`, `reason: "no_manual_image_for_index"`. Successfully supplied images are stored. Mode is `"partial"`.
+
+**`manual_images` entry with invalid base64:**
+`validate_request()` calls `base64.b64decode(item, validate=True)` for each entry. A malformed base64 string results in a 400 response with `"error": "Validation failed"` and a `details` entry identifying the specific field. `ManualImageProvider.__init__` is never reached for requests that contain invalid base64.
 
 **Disk write failure for an image:**
 If `(folder / filename).write_bytes(raw)` raises `OSError`, the exception is caught in the per-image loop, the image is recorded as `status: "failed"`, `reason: f"disk_write_error: {msg}"`, and the loop continues.
@@ -684,13 +743,19 @@ Mode is `"failed"`. `image_generation_reason` is not set (omitted from return di
 If `interaction.output_image is None` or `interaction.output_image.data is None`, `GeminiAPIError` is raised with message `"API returned no image data (model may have refused the prompt)"`. This is treated as a per-image failure — the loop continues to the next prompt.
 
 **SDK constructor `api_key` incompatibility:**
-If `genai.Client(api_key=config.api_key)` raises `TypeError`, the fallback sets `os.environ.setdefault("GEMINI_API_KEY", config.api_key)` and retries `genai.Client()`. If that also fails, the exception is wrapped in `GeminiDependencyError`.
+If `genai.Client(api_key=config.api_key)` raises `TypeError`, the fallback permanently sets `os.environ["GEMINI_API_KEY"] = config.api_key` and retries `genai.Client()`. This mutation is intentional and permanent for the process lifetime. Under tests that inject a fake key while `GEMINI_API_KEY` is unset in the environment, this fallback will permanently inject the fake key — such tests must run before any `GeminiImageProvider` construction, or use `unittest.mock.patch.dict(os.environ, clear=True)` for isolation. If the second construction also fails, the exception is wrapped in `GeminiDependencyError`.
 
-**Billing error with "upgrade" in message, HTTP 429:**
-The `429` with "upgrade" text matches `("upgrade" in message) and (status in (401, 403, 429))` → `GeminiBillingError`. This is correct: a 429 that explicitly references billing/upgrade is a billing restriction, not a transient rate limit.
+**HTTP 403 "Permission denied" (revoked or invalid key):**
+`str(exc).lower()` contains `"permission"`. `"permission"` is not in the billing keyword set `{"billing", "upgrade", "enable billing"}`, so the billing guard does not match. The auth guard then matches (`status in (401, 403)`), raising `GeminiAuthError`. This is the correct classification: a revoked or invalid key is an authentication failure, not a billing restriction.
 
 **Rate-limit error (429) with text "quota exceeded, upgrade to increase rate limits":**
 This message contains "upgrade" AND status is 429, so it matches the billing guard. This is intentional: when the API signals that the quota requires a plan upgrade, it is a billing limitation. A pure transient rate limit (429 without billing language) would not match and would be correctly classified as `GeminiRateLimitError`.
+
+**Billing error with "upgrade" in message, HTTP 429:**
+The `429` with "upgrade" text matches `("upgrade" in message) and (status in (401, 403, 429))` → `GeminiBillingError`. This is correct.
+
+**Billing language in message but HTTP status 200:**
+Under the parenthesised billing guard, status 200 is not in `(401, 403, 429)`, so the condition fails. The exception falls through to the auth and rate-limit guards (also fail), then to the fallback `GeminiAPIError`. This confirms that billing language alone — without a matching error status — does not trigger `GeminiBillingError`. See AC-18 and test Step 20.
 
 ---
 
@@ -703,13 +768,13 @@ This message contains "upgrade" AND status is 429, so it matches the billing gua
 | `GeminiImageProvider.__init__` | `google-genai` not installed | Yes (service catches) | `GeminiDependencyError` | ERROR |
 | `GeminiImageProvider.__init__` | SDK Client constructor fails | Yes (service catches) | `GeminiDependencyError` | ERROR |
 | `GeminiImageProvider.generate` | No image in response | Per-image failure | `GeminiAPIError` | WARNING |
-| `GeminiImageProvider.generate` | Auth error | Per-image failure | `GeminiAuthError` | ERROR |
-| `GeminiImageProvider.generate` | Billing not enabled (billing language AND 401/403/429) | Aborts all remaining | `GeminiBillingError` | ERROR |
+| `GeminiImageProvider.generate` | Auth error (401/403, no billing keywords) | Per-image failure | `GeminiAuthError` | ERROR |
+| `GeminiImageProvider.generate` | Billing not enabled (billing keyword AND 401/403/429) | Aborts all remaining | `GeminiBillingError` | ERROR |
 | `GeminiImageProvider.generate` | Rate limit (429 without billing language) | Yes (retried up to max_retries) | `GeminiRateLimitError` after exhaustion | WARNING per retry |
 | `GeminiImageProvider.generate` | Timeout | Yes (retried) | `GeminiTimeoutError` after exhaustion | WARNING per retry |
 | `service.run` | Total budget exceeded | Per-image failure for remaining | Mode `"partial"` or `"failed"` | WARNING |
 | `ImageValidationService.validate` | Bad magic bytes / too small / tiny dims | Per-image failure | `ImageValidationError` | WARNING |
-| `ManualImageProvider.__init__` | Malformed base64 | No (request 400) | `ManualImageError` → validation error | — |
+| `validate_request()` | Malformed base64 in `manual_images[i]` | No (request 400) | 400 with `"Validation failed"` and field `manual_images[N]` | — |
 | `ManualImageProvider.generate` | Index out of bounds | Per-image failure | `ManualImageError` | WARNING |
 | `ImageMetadataRepository.record` | Disk write failure | Yes | Returns `None` | WARNING |
 | `(folder / filename).write_bytes` | Disk full or permission | Per-image failure | Caught, recorded as failed | WARNING |
@@ -723,10 +788,10 @@ This message contains "upgrade" AND status is 429, so it matches the billing gua
 |---|---|---|---|---|---|
 | `image_provider` | string | No | One of `"gemini"`, `"manual"`, `"none"` | `validate_request()` | 400 validation error |
 | `manual_images` | list of strings | Conditional (required if `image_provider == "manual"`) | 1–20 items | `validate_request()` | 400 validation error |
-| Each `manual_images[i]` | string | Yes (if list present) | Non-empty string; syntactically valid base64 is assumed — `validate_request()` checks `isinstance(item, str) and item.strip()` only | `validate_request()` | 400 validation error |
-| Image bytes (decoded `manual_images[i]`) | bytes | — | Magic bytes, ≥4096 bytes, ≥128×128 px | `ImageValidationService` inside `service.run()` | Per-image `status: "failed"`, `reason: "invalid_image"` in manifest — not a 400 response |
+| Each `manual_images[i]` syntax | string | Yes (if list present) | Non-empty string; syntactically valid base64 (checked with `base64.b64decode(item, validate=True)`) | `validate_request()` | 400 validation error with field `manual_images[N]` |
+| Each `manual_images[i]` image bytes | bytes | — | Magic bytes, ≥4096 bytes, ≥128×128 px | `ImageValidationService` inside `service.run()` | Per-image `status: "failed"`, `reason: "invalid_image"` in manifest — not a 400 response |
 | `GEMINI_API_KEY` env | string | No | Non-empty when set | `config.py` | Treated as absent if empty string |
-| `GEMINI_IMAGE_MODEL` env | string | No | Allowlist of 5 model IDs | `config.py` | WARNING, default used |
+| `GEMINI_IMAGE_MODEL` env | string | No | Allowlist of 5 model IDs (excluding legacy `gemini-2.5-flash-image`) | `config.py` | WARNING, default used |
 | `GEMINI_IMAGE_SIZE` env | string | No | `{"1K","2K","4K","8K"}` | `config.py` | WARNING, default used |
 | `GEMINI_IMAGE_SIZE` + `GEMINI_IMAGE_MODEL` | cross-field | — | `8K` only valid for `gemini-nano-banana-3` | `config.py` cross-validation | WARNING, size reset to `"4K"` |
 | `GEMINI_IMAGE_ASPECT_RATIO` env | string | No | Allowlist of 10 ratios | `config.py` | WARNING, default used |
@@ -742,23 +807,28 @@ This message contains "upgrade" AND status is 429, so it matches the billing gua
 - `NullImageProvider` — trivial; confirms it raises `ImageGenerationError`.
 - `ImageMetadataRepository.record` — constructed with a `tmp_path` fixture; tests atomic write and OSError handling.
 - `ImageGenerationService._make_provider` — with a monkeypatched `GeminiImageProvider`; tests all provider selection paths including budget-exceeded.
-- `GeminiImageProvider` error mapping — confirm that the billing guard with parentheses correctly requires both keyword-in-message AND status-in-set before raising `GeminiBillingError`. Test: mock exception with `status=200` and `"billing"` in message → must raise `GeminiAPIError`, not `GeminiBillingError`.
+- `GeminiImageProvider` error mapping — confirm that the billing guard correctly requires both keyword-in-message AND status-in-set before raising `GeminiBillingError`.
+  - Test case 1: mock exception with `status=200` and `"billing"` in message → must raise `GeminiAPIError`, not `GeminiBillingError`.
+  - Test case 2: mock exception with `status=403` and `"Permission denied"` in message → must raise `GeminiAuthError`, not `GeminiBillingError`.
+  - Test case 3: mock exception with `status=403` and `"billing not enabled"` in message → must raise `GeminiBillingError`.
+- `validate_request()` for `manual_images` — test that syntactically invalid base64 produces a 400 with `"Validation failed"` and field `manual_images[N]`.
 
 **Integration-testable with mock provider:**
 - `ImageGenerationService.run` with a stub `ImageGenerationProvider` that returns fixture bytes or raises domain exceptions, combined with a real `tmp_path` folder.
 - Mode determination for all five modes (`"gemini"`, `"manual"`, `"skipped"`, `"partial"`, `"failed"`).
+- Integration test for `local_builder.py`: `image_provider="manual"` with syntactically invalid base64 → 400 with `"error": "Validation failed"` and `"field": "manual_images[0]"`.
 
 **Requires real API key (smoke test only, not in CI):**
 - `tests/phase1/smoke_gemini.py` — calls `GeminiImageProvider.generate` with a real key, checks that returned bytes pass `ImageValidationService.validate`.
 
 ---
 
-## Review Response Notes (Revision 3)
+## Review Response Notes (Revision 4)
 
 | Finding | Action taken |
 |---|---|
-| **N-01 (HIGH)** — Operator-precedence bug in billing-error guard | Fixed: outer parentheses added to the billing guard in `GeminiImageProvider.generate` error mapping. The comment in the code explicitly states why parentheses are required. Added a note to the `exceptions.py` section documenting the classification rule. Added a testability note for a negative test case (status=200, "billing" in message → must NOT raise GeminiBillingError). |
-| **N-02 (HIGH)** — Off-by-one index in budget-guard pseudocode | Fixed: budget guard now uses `prompts[i - 1:]` with `start=i`. Added an inline comment explaining the index arithmetic. Added two concrete examples (budget exceeded on first iteration, budget exceeded mid-run) in the Edge Cases section. |
-| **N-03 (MEDIUM)** — `manifest["image_generation"]` assigned before `manifest` exists | Fixed: the integration code snippet no longer includes the `manifest["image_generation"]` assignment. A new "Manifest construction site" section documents the placement of this line after the manifest dict is constructed. The placement rule is stated in a prominent NOTE comment in the integration snippet. |
-| **N-04 (MEDIUM)** — `"skipped"` mode overloaded for pre-flight and all-failed-runtime cases | Fixed: `"failed"` introduced as a fifth mode value. Mode determination now explicitly distinguishes `"skipped"` (loop never ran) from `"failed"` (loop ran, all calls failed). The mode table, mode determination pseudocode, metadata schema, and error handling summary are all updated. `image_generation_reason` is omitted for `"failed"` mode. |
-| **N-05 (NIT)** — `MSG_DEPENDENCY_MISSING` untested with no documented rationale | Fixed: `constants.py` section updated to note that `MSG_DEPENDENCY_MISSING` is defined for canonical reference but is not acceptance-tested. Cross-reference to REQ-19 added. |
+| **F-01 (HIGH)** — `GeminiAuthError` unreachable: `"permission"` in billing keywords causes all 403 auth failures to be classified as billing errors | **Fixed.** `"permission"` removed from the billing keyword set. The keyword set is now `{"billing", "upgrade", "enable billing"}`. The error mapping pseudocode in `GeminiImageProvider.generate` is updated, with inline comments explaining why `"permission"` is intentionally excluded. The `exceptions.py` section is updated to state the classification rule. The edge case section now includes an explicit "HTTP 403 'Permission denied'" case. The error handling summary table's billing row now reads "billing keyword AND 401/403/429". |
+| **F-02 (HIGH)** — `_call_with_retry` timeout-retry × total-budget interaction undocumented | **Addressed.** A dedicated subsection "Timeout-retry interaction with the total budget" is added to the `ImageGenerationService` description. It documents: (a) the worst-case per-image time (367s with defaults), (b) the production implication, (c) the recommended `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS` configuration, (d) a WARNING-level log in the budget guard now reports how many images were attempted before the budget was exhausted. The budget guard pseudocode is updated to include this log. |
+| **F-03 (MEDIUM)** — `validate_request()` does not validate base64 syntax; `ManualImageError` from constructor propagates as non-structured 400 | **Fixed.** The `validate_request()` extension now includes `base64.b64decode(item, validate=True)` per entry. The input validation rules table is updated. The error handling summary table's `ManualImageProvider.__init__` row now correctly reflects that this 400 path is now fully realised in `validate_request()`, not in the constructor. The `ManualImageProvider` constructor section is updated with a note about the corrected production path. A new testability note documents the integration test for this path. |
+| **F-04 (MEDIUM)** — `os.environ.setdefault` in `TypeError` fallback may permanently mutate process environment undocumented | **Fixed.** `setdefault` replaced with a plain `os.environ["GEMINI_API_KEY"] = config.api_key` assignment. The constructor code, inline comments, and the edge cases section now explicitly document that this mutation is intentional, permanent for the process lifetime, and that test cases requiring `GEMINI_API_KEY` to be absent must guard against it using `unittest.mock.patch.dict(os.environ, clear=True)`. |
+| **F-05 (NIT)** — `gemini-2.5-flash-image` exclusion unexplained | **Fixed.** The `config.py` section now includes an explicit bulleted note explaining the exclusion: legacy model, feasibility research Section 1 recommends migration to `gemini-3.1-flash-lite-image`. The input validation rules table's model allowlist footnote now also states this. |

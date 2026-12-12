@@ -4,7 +4,7 @@
 **Phase:** 1 — Gemini Image Generation
 **Base branch:** phase1-gemini worktree (built on Phase 0 corrections)
 **Date:** 2025-07
-**Revision:** 3 — addresses design review findings N-01 through N-05 (Revision 2 review)
+**Revision:** 4 — addresses design review findings F-01 through F-05 (Revision 3 review)
 
 ---
 
@@ -26,7 +26,11 @@ The `/build` request body accepts a new optional field `image_provider` with all
 
 ### REQ-3 — `manual_images` request field
 
-When `image_provider` is `"manual"`, the request body must include a `manual_images` field containing a list of base64-encoded PNG or JPEG image strings. Each entry maps positionally to the corresponding entry in `content.illustration_prompts`. Excess images beyond the number of prompts are ignored. Fewer images than prompts results in the remaining prompts being left without an image (non-fatal, recorded in manifest).
+When `image_provider` is `"manual"`, the request body must include a `manual_images` field containing a list of base64-encoded PNG or JPEG image strings. Each entry maps positionally to the corresponding entry in `content.illustration_prompts`. Excess images beyond the number of prompts are ignored. Fewer images than prompts results in the remaining prompts being left without an image (non-fatal, recorded in manifest). Each item is validated as syntactically correct base64 inside `validate_request()` using `base64.b64decode(item, validate=True)` — an item that fails this check is rejected with a 400 validation error (see REQ-3a).
+
+### REQ-3a — Base64 syntax validation for `manual_images`
+
+`validate_request()` validates each `manual_images[i]` entry for base64 syntax using `base64.b64decode(item, validate=True)`. An entry that fails this check produces a 400 response with `"error": "Validation failed"` and a `details` entry with `"field": "manual_images[N]"` and `"issue": "must be a valid base64-encoded string"`. Image-byte validation (magic bytes, minimum size, pixel dimensions) is performed separately by `ImageValidationService` inside `service.run()` and results in a per-image `status: "failed"` entry in the manifest rather than a 400 response.
 
 ### REQ-4 — Gemini image generation flow
 
@@ -34,11 +38,13 @@ When `image_provider` is `"gemini"` and `GEMINI_API_KEY` is set and the account 
 
 ### REQ-5 — Default model, resolution, and cross-validation
 
-The default model is `gemini-nano-banana-3`. The default resolution is `1K` (1024 × 1024). The default aspect ratio is `4:3`. Both can be overridden via environment variables `GEMINI_IMAGE_MODEL`, `GEMINI_IMAGE_SIZE`, and `GEMINI_IMAGE_ASPECT_RATIO` respectively, with the values validated against the allowed sets from the feasibility research. Because `image_size="8K"` is only valid for `gemini-nano-banana-3` (feasibility research Section 7), `config.py` must cross-validate these two fields: if `GEMINI_IMAGE_SIZE=8K` is combined with any model other than `gemini-nano-banana-3`, the image size is silently reset to `"4K"` with a WARNING-level log.
+The default model is `gemini-nano-banana-3`. The default resolution is `1K` (1024 × 1024). The default aspect ratio is `4:3`. Both can be overridden via environment variables `GEMINI_IMAGE_MODEL`, `GEMINI_IMAGE_SIZE`, and `GEMINI_IMAGE_ASPECT_RATIO` respectively, with the values validated against the allowed sets from the feasibility research. The model allowlist contains five values: `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`. The sixth documented model, `gemini-2.5-flash-image`, is intentionally excluded because the feasibility research (Section 1) documents it as a legacy model with a recommended migration path to `gemini-3.1-flash-lite-image`. Because `image_size="8K"` is only valid for `gemini-nano-banana-3` (feasibility research Section 7), `config.py` must cross-validate these two fields: if `GEMINI_IMAGE_SIZE=8K` is combined with any model other than `gemini-nano-banana-3`, the image size is silently reset to `"4K"` with a WARNING-level log.
 
 ### REQ-6 — Retry, timeout, and total budget
 
 Each Gemini API call uses exponential backoff starting at 1 second, doubling on each attempt, capped at 60 seconds, with a maximum of 3 retries. The per-request timeout is 90 seconds. A `429 RESOURCE_EXHAUSTED` response without billing language triggers a retry (rate-limit path). Any other non-retryable error triggers immediate failure of that individual image (see REQ-9). Additionally, `service.run()` enforces a total wall-clock budget of `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS` (default 300 seconds). When the budget is exceeded, all remaining images — including the image whose loop iteration triggered the check — are recorded as `status: "failed"`, `reason: "generation_budget_exceeded"`, and the method returns immediately.
+
+**Timeout retry and total budget interaction:** Both `GeminiTimeoutError` and `GeminiRateLimitError` trigger retries with the same `2**attempt` backoff formula. With the default configuration (90-second timeout, 3 retries, 1+2+4 seconds backoff), the worst-case wall-clock time for a single image that times out every attempt is 90+1+90+2+90+4+90 = 367 seconds, which exceeds the default 300-second total budget. When this happens, the total budget guard fires and marks all remaining images (including any image not yet attempted when the budget is consumed) as `status: "failed"`, `reason: "generation_budget_exceeded"`. Operators must be aware that a single hanging image request can consume the entire generation budget for a build. The recommended configuration is `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS >= request_timeout_secs × (max_retries + 1)` to give every image at least one full attempt. When the total budget guard fires, a WARNING-level log is emitted that states how many images were attempted before the budget was exhausted, allowing operators to distinguish a misconfigured budget from an API availability issue.
 
 ### REQ-7 — Partial image failure must not degrade `rendering_mode`
 
@@ -52,6 +58,8 @@ When `GEMINI_API_KEY` is set but the account has no billing enabled (the API ret
 3. Continue the build to completion without images.
 4. Set `image_generation_mode` in the response to `"skipped"` and `image_generation_reason` to `"api_billing_required"`.
 5. Not raise an unhandled exception or return an HTTP error response.
+
+Billing errors are detected by the presence of genuinely billing-specific keywords (`"billing"`, `"upgrade"`, `"enable billing"`) in the error message **combined with** a matching HTTP status code (401, 403, or 429). The word `"permission"` alone is not a billing indicator — it appears in ordinary authentication-failure messages (e.g., "Permission denied" for a revoked key returning HTTP 403). `validate_request()` does not check for billing keywords; this classification is performed only inside `GeminiImageProvider.generate`.
 
 ### REQ-9 — Individual image failure isolation
 
@@ -182,12 +190,12 @@ See `acceptance_criteria.md` for the complete, testable list.
 
 ---
 
-## Review Response Notes (Revision 3)
+## Review Response Notes (Revision 4)
 
 | Finding | Action |
 |---|---|
-| **N-01 (HIGH)** — Operator-precedence bug in billing-error guard | Addressed in design.md (parentheses added); no requirements change needed — the fix is in `design.md` and `tasks.md` Step 7. |
-| **N-02 (HIGH)** — Off-by-one index in budget-guard pseudocode | Addressed in design.md and tasks.md Step 10. REQ-6 updated to clarify "including the current prompt" in the budget-exceeded description. |
-| **N-03 (MEDIUM)** — `manifest["image_generation"]` assigned before `manifest` exists | Addressed in design.md integration code snippet and tasks.md Step 13. No requirements change needed. |
-| **N-04 (MEDIUM)** — `"skipped"` mode overloaded for pre-flight and all-failed-runtime cases | **Addressed by introducing `"failed"` as a fifth mode value.** REQ-11 updated with the full five-value table, the distinction rule (whether the loop ran), and the mapping note. REQ-13 updated to include `"failed"` in the mode field. REQ-20 updated: `image_generation_reason` is omitted for `"failed"` mode (the per-image `reason` fields in the manifest carry the explanation). |
-| **N-05 (NIT)** — `MSG_DEPENDENCY_MISSING` untested with no documented rationale | Addressed in REQ-19: explicit note added explaining why it is not acceptance-tested and providing the mock-based testing path for teams that want it. |
+| **F-01 (HIGH)** — `"permission"` in billing keywords causes `GeminiAuthError` to be unreachable for 403 auth failures | **Addressed.** `"permission"` removed from the billing keyword set. REQ-8 updated to explicitly document that `"permission"` is auth language, not billing language, and to state the correct keyword set (`"billing"`, `"upgrade"`, `"enable billing"`). |
+| **F-02 (HIGH)** — Timeout-retry × total-budget interaction undocumented | **Addressed.** REQ-6 extended with an explicit paragraph documenting the worst-case wall-clock time (367s with defaults), the production implication (one hanging image can consume the entire budget), the recommended configuration rule, and the requirement for a WARNING-level log when the total budget guard fires. |
+| **F-03 (MEDIUM)** — `validate_request()` does not check base64 syntax; `ManualImageError` from constructor propagates as non-structured 400 | **Addressed.** REQ-3 updated to require base64 syntax validation inside `validate_request()` using `base64.b64decode(item, validate=True)`. REQ-3a added as a standalone requirement documenting this boundary (base64 syntax → 400 from `validate_request`; image bytes → per-image failure from `ImageValidationService`). The error handling table in design.md will reflect this corrected path. |
+| **F-04 (MEDIUM)** — `os.environ.setdefault` in `TypeError` fallback may not behave as intended and permanently mutates process environment undocumented | **Addressed** in design.md (see that document's review response). No requirements change needed — this is a design/implementation concern, not a requirements-level decision. |
+| **F-05 (NIT)** — `gemini-2.5-flash-image` exclusion from allowlist unexplained | **Addressed.** REQ-5 updated with an explicit sentence explaining the exclusion: legacy model, feasibility research Section 1 recommends migration to `gemini-3.1-flash-lite-image`. |
