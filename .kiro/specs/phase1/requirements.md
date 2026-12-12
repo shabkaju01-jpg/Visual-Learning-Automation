@@ -1,10 +1,10 @@
 # Phase 1 — Gemini Image Generation Integration: Requirements
 
-**Project:** Visual Learning Automation Studio (VLAS)  
-**Phase:** 1 — Gemini Image Generation  
-**Base branch:** phase1-gemini worktree (built on Phase 0 corrections)  
-**Date:** 2025-07  
-**Revision:** 2 — addresses design review findings F-01 through F-15
+**Project:** Visual Learning Automation Studio (VLAS)
+**Phase:** 1 — Gemini Image Generation
+**Base branch:** phase1-gemini worktree (built on Phase 0 corrections)
+**Date:** 2025-07
+**Revision:** 3 — addresses design review findings N-01 through N-05 (Revision 2 review)
 
 ---
 
@@ -38,7 +38,7 @@ The default model is `gemini-nano-banana-3`. The default resolution is `1K` (102
 
 ### REQ-6 — Retry, timeout, and total budget
 
-Each Gemini API call uses exponential backoff starting at 1 second, doubling on each attempt, capped at 60 seconds, with a maximum of 3 retries. The per-request timeout is 90 seconds. A `429 RESOURCE_EXHAUSTED` response without billing language triggers a retry (rate-limit path). Any other non-retryable error triggers immediate failure of that individual image (see REQ-9). Additionally, `service.run()` enforces a total wall-clock budget of `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS` (default 300 seconds). When the budget is exceeded, all remaining images are recorded as `status: "failed"`, `reason: "generation_budget_exceeded"`, and the method returns immediately.
+Each Gemini API call uses exponential backoff starting at 1 second, doubling on each attempt, capped at 60 seconds, with a maximum of 3 retries. The per-request timeout is 90 seconds. A `429 RESOURCE_EXHAUSTED` response without billing language triggers a retry (rate-limit path). Any other non-retryable error triggers immediate failure of that individual image (see REQ-9). Additionally, `service.run()` enforces a total wall-clock budget of `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS` (default 300 seconds). When the budget is exceeded, all remaining images — including the image whose loop iteration triggered the check — are recorded as `status: "failed"`, `reason: "generation_budget_exceeded"`, and the method returns immediately.
 
 ### REQ-7 — Partial image failure must not degrade `rendering_mode`
 
@@ -64,12 +64,16 @@ A failure generating any single illustration image must not abort generation of 
 ### REQ-11 — `image_generation_mode` in `/build` response
 
 The `/build` JSON response gains a new top-level field `image_generation_mode` with one of these values:
-- `"gemini"` — Gemini API was used and at least one image was generated.
-- `"manual"` — Manual images were supplied and accepted.
-- `"skipped"` — Image generation was not requested or failed pre-flight (key missing, billing error).
-- `"partial"` — Gemini was used but one or more individual image calls failed.
+
+- `"gemini"` — Gemini API was used and all images succeeded.
+- `"manual"` — Manual images were supplied and all were accepted.
+- `"skipped"` — The generation system did not engage: `image_provider` was absent or `"none"`, the API key was missing, a billing error was returned, or the `google-genai` dependency was absent. No per-image API call was attempted. See REQ-20 for the companion `image_generation_reason` field.
+- `"partial"` — The generation loop ran but produced a mix of successes and failures (at least one `"ok"` and at least one `"failed"` or `"skipped"` per-image result).
+- `"failed"` — The generation loop ran but every individual image call failed (generic errors — network, timeout, validation — not a pre-flight billing or key-missing stop). No images were produced despite the system making API calls.
 
 This field is omitted entirely when `image_provider` is `"none"` or omitted in the request, preserving backward compatibility.
+
+**Mapping rule:** The distinction between `"skipped"` and `"failed"` is whether the per-image loop executed. `"skipped"` is set only by `_make_provider` before the loop starts (pre-flight) or by the `GeminiBillingError` early-exit inside the loop (which also prevents remaining calls). `"failed"` is set by the mode-determination step after the loop when `results` contains only `"failed"` entries and the loop did run.
 
 ### REQ-12 — `illustration_images` in `/build` response `files` list
 
@@ -78,8 +82,8 @@ When images are generated or accepted (Gemini or manual), the filenames of succe
 ### REQ-13 — `image_generation` key in `build_manifest.json`
 
 `build_manifest.json` gains a new optional `image_generation` object with the following fields:
-- `mode` — same values as `image_generation_mode`.
-- `model` — the Gemini model ID used, or `null` for manual/skipped.
+- `mode` — same values as `image_generation_mode` (including `"failed"`).
+- `model` — the Gemini model ID used, or `null` for manual/skipped/failed.
 - `images` — list of per-image result objects, each containing: `index` (int), `prompt` (string), `filename` (string or null), `status` (`"ok"` / `"failed"` / `"skipped"`), `reason` (string or null), `size_bytes` (int or null).
 
 This key is omitted from the manifest when `image_provider` is `"none"` or omitted in the request.
@@ -115,9 +119,11 @@ The following log message strings are acceptance-tested with substring matching 
 
 Both constants are referenced from `service.py` and from the acceptance criteria. No implementation may use a paraphrase of these strings.
 
+A third constant `MSG_DEPENDENCY_MISSING = "google-genai package not installed — run: pip install google-genai"` is defined for consistency, but it is **not part of automated acceptance testing** because triggering the import-failure path in a standard CI environment requires uninstalling the package at test time, which is impractical. `MSG_DEPENDENCY_MISSING` is defined so that `service.py` references a canonical string rather than an inline literal. Any team that wishes to test it may use `unittest.mock.patch('builtins.__import__')` to simulate the missing-package path.
+
 ### REQ-20 — `image_generation_reason` field in response
 
-When `image_generation_mode` is `"skipped"` due to a non-request-level cause (key absent, billing error, dependency missing), the `/build` JSON response includes a companion field `image_generation_reason` with one of: `"no_api_key"`, `"api_billing_required"`, `"dependency_missing"`. This field is omitted when mode is `"gemini"`, `"manual"`, or `"partial"`.
+When `image_generation_mode` is `"skipped"` due to a non-request-level cause (key absent, billing error, dependency missing), the `/build` JSON response includes a companion field `image_generation_reason` with one of: `"no_api_key"`, `"api_billing_required"`, `"dependency_missing"`. This field is omitted when mode is `"gemini"`, `"manual"`, `"partial"`, or `"failed"` — those modes are self-explanatory and need no supplemental reason.
 
 ---
 
@@ -176,11 +182,12 @@ See `acceptance_criteria.md` for the complete, testable list.
 
 ---
 
-## Review Response Notes (Revision 2)
+## Review Response Notes (Revision 3)
 
 | Finding | Action |
 |---|---|
-| F-02 (8K cross-validation) | Addressed in REQ-5 — explicit cross-validation requirement added |
-| F-03 (log strings, reason field) | Addressed in REQ-19 (exact strings as interface contracts), REQ-20 (`image_generation_reason` field) |
-| F-14 (Assumption 2 endpoint URL) | Addressed — Assumption 2 reworded to SDK-only; endpoint URL removed |
-| F-15 (hardcoded test counts) | Addressed in REQ-18 — counts removed, replaced with "zero failures, zero errors" |
+| **N-01 (HIGH)** — Operator-precedence bug in billing-error guard | Addressed in design.md (parentheses added); no requirements change needed — the fix is in `design.md` and `tasks.md` Step 7. |
+| **N-02 (HIGH)** — Off-by-one index in budget-guard pseudocode | Addressed in design.md and tasks.md Step 10. REQ-6 updated to clarify "including the current prompt" in the budget-exceeded description. |
+| **N-03 (MEDIUM)** — `manifest["image_generation"]` assigned before `manifest` exists | Addressed in design.md integration code snippet and tasks.md Step 13. No requirements change needed. |
+| **N-04 (MEDIUM)** — `"skipped"` mode overloaded for pre-flight and all-failed-runtime cases | **Addressed by introducing `"failed"` as a fifth mode value.** REQ-11 updated with the full five-value table, the distinction rule (whether the loop ran), and the mapping note. REQ-13 updated to include `"failed"` in the mode field. REQ-20 updated: `image_generation_reason` is omitted for `"failed"` mode (the per-image `reason` fields in the manifest carry the explanation). |
+| **N-05 (NIT)** — `MSG_DEPENDENCY_MISSING` untested with no documented rationale | Addressed in REQ-19: explicit note added explaining why it is not acceptance-tested and providing the mock-based testing path for teams that want it. |

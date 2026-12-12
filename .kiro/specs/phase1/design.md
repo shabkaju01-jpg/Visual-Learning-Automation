@@ -1,10 +1,10 @@
 # Phase 1 — Gemini Image Generation Integration: Design
 
-**Project:** Visual Learning Automation Studio (VLAS)  
-**Phase:** 1 — Gemini Image Generation  
-**Technology stack:** Python 3.11+, `google-genai` SDK (optional), `local_builder.py` HTTP server  
-**Date:** 2025-07  
-**Revision:** 2 — addresses design review findings F-01 through F-15
+**Project:** Visual Learning Automation Studio (VLAS)
+**Phase:** 1 — Gemini Image Generation
+**Technology stack:** Python 3.11+, `google-genai` SDK (optional), `local_builder.py` HTTP server
+**Date:** 2025-07
+**Revision:** 3 — addresses design review findings N-01 through N-05 (Revision 2 review)
 
 ---
 
@@ -64,7 +64,7 @@ MSG_DEPENDENCY_MISSING = (
 )
 ```
 
-No other logic lives in this file.
+No other logic lives in this file. `MSG_DEPENDENCY_MISSING` is defined for canonical reference by `service.py` but is not part of automated acceptance testing (see REQ-19).
 
 ---
 
@@ -77,14 +77,14 @@ All domain exceptions inherit from a common base `ImageGenerationError(Exception
 | `ImageGenerationError` | Base class; never raised directly |
 | `GeminiDependencyError(ImageGenerationError)` | `google-genai` not installed |
 | `GeminiAuthError(ImageGenerationError)` | API key rejected (HTTP 401/403, no billing language) |
-| `GeminiBillingError(ImageGenerationError)` | Billing not enabled (error message contains billing language) |
+| `GeminiBillingError(ImageGenerationError)` | Billing not enabled (error message contains billing language AND matching HTTP status) |
 | `GeminiRateLimitError(ImageGenerationError)` | Transient rate limit (HTTP 429, retryable) |
 | `GeminiTimeoutError(ImageGenerationError)` | Request exceeded 90-second timeout |
 | `GeminiAPIError(ImageGenerationError)` | Any other non-retryable API error; carries `status_code` and `message` |
 | `ImageValidationError(ImageGenerationError)` | Returned bytes fail magic-byte, size, or dimension check |
 | `ManualImageError(ImageGenerationError)` | Supplied base64 is malformed or decoded bytes fail validation |
 
-The distinction between `GeminiBillingError` and `GeminiRateLimitError` is determined by inspecting the error message string: any error where `str(exc).lower()` contains `"billing"`, `"upgrade"`, or `"permission"` is treated as `GeminiBillingError` (non-retryable). A `429`-equivalent error without that language is treated as `GeminiRateLimitError` (retryable).
+The distinction between `GeminiBillingError` and `GeminiRateLimitError` is determined by inspecting both the HTTP status code and the error message string. A billing error requires **both** billing-related language in the message **and** a matching HTTP status code. A `429` without billing language is a retryable rate-limit error. See the error mapping code in the `GeminiImageProvider` section for the exact parenthesised guard expression.
 
 ---
 
@@ -212,8 +212,9 @@ except Exception as exc:
     status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
     message = str(exc).lower()
 
-    # Billing errors: permission denied with billing language, or 429 with billing language
-    if ("billing" in message or "upgrade" in message or "permission" in message
+    # Billing errors: billing/upgrade/permission language AND matching HTTP status.
+    # Parentheses are required — 'and' binds tighter than 'or' in Python.
+    if (("billing" in message or "upgrade" in message or "permission" in message)
             and status in (401, 403, 429)):
         raise GeminiBillingError(str(exc)) from exc
 
@@ -232,6 +233,8 @@ except Exception as exc:
     # Fallback
     raise GeminiAPIError(message=str(exc), status_code=status) from exc
 ```
+
+**Critical: the outer parentheses on the billing guard are required.** Without them, Python's operator precedence (`and` binds tighter than `or`) parses the condition as `("billing" in message) or ("upgrade" in message) or ("permission" in message and status in (401, 403, 429))`, which raises `GeminiBillingError` for any error mentioning "billing" or "upgrade" regardless of its HTTP status — including retryable rate-limit errors whose message text happens to mention quota upgrade paths.
 
 The `generate` method never swallows exceptions: it always either returns bytes or raises a domain exception.
 
@@ -290,7 +293,7 @@ Responsible for writing `image_generation_metadata.json` to the build output fol
   ```json
   {
     "timestamp": "<ISO-8601 UTC>",
-    "mode": "gemini | manual | skipped | partial",
+    "mode": "gemini | manual | skipped | partial | failed",
     "model": "gemini-nano-banana-3 | null",
     "images": [
       {
@@ -331,13 +334,13 @@ request keys used:
 Returns a result dict:
 ```json
 {
-  "image_generation_mode": "gemini | manual | skipped | partial",
+  "image_generation_mode": "gemini | manual | skipped | partial | failed",
   "image_generation_reason": "no_api_key | api_billing_required | dependency_missing | null",
   "image_filenames": ["illustration_1.jpg", ...],
   "manifest_data": { ... }
 }
 ```
-`image_generation_reason` is omitted when mode is `"gemini"`, `"manual"`, or `"partial"` (it is only set when mode is `"skipped"`).
+`image_generation_reason` is set only when mode is `"skipped"`. It is omitted when mode is `"gemini"`, `"manual"`, `"partial"`, or `"failed"` — in those cases the per-image `reason` fields in the manifest carry any needed explanation.
 
 **Provider selection logic (implemented in `_make_provider`):**
 
@@ -371,18 +374,27 @@ If `GeminiImageProvider.__init__` raises `GeminiDependencyError`, `_make_provide
 
 **Total budget guard:**
 
-Before the per-image loop, `service.run()` records `start_time = time.monotonic()`. At the start of each loop iteration:
+Before the per-image loop, `service.run()` records `start_time = time.monotonic()`. At the start of each loop iteration, before making any API call:
+
 ```python
 if time.monotonic() - start_time > self._config.total_timeout_secs:
-    # mark remaining images as failed and return
-    for remaining_i, remaining_prompt in enumerate(prompts[i:], start=i + 1):
+    # Mark the current prompt AND all remaining prompts as failed.
+    # Use prompts[i - 1:] with start=i to include the current prompt
+    # (i is 1-indexed from enumerate(prompts, start=1), so i-1 is the
+    # 0-indexed position of the current prompt in the list).
+    for remaining_i, remaining_prompt in enumerate(prompts[i - 1:], start=i):
         results.append({
-            "index": remaining_i, "prompt": remaining_prompt,
-            "filename": None, "status": "failed",
-            "reason": "generation_budget_exceeded", "size_bytes": None,
+            "index": remaining_i,
+            "prompt": remaining_prompt,
+            "filename": None,
+            "status": "failed",
+            "reason": "generation_budget_exceeded",
+            "size_bytes": None,
         })
     break
 ```
+
+**Why `prompts[i - 1:]` and not `prompts[i:]`:** The outer loop uses `enumerate(prompts, start=1)`, so `i` is 1-indexed. When budget is exceeded at the start of iteration `i`, the current prompt (at 0-indexed position `i - 1`) has not yet been appended to `results`. `prompts[i:]` would start from the **next** prompt, silently dropping the prompt that triggered the budget check from the results list. `prompts[i - 1:]` correctly starts from the current prompt.
 
 **Per-image loop:**
 ```python
@@ -427,9 +439,30 @@ for i, prompt in enumerate(prompts, start=1):
 ```
 
 **Mode determination (after the loop):**
-- All results `"ok"` → mode is `provider.provider_name` (`"gemini"` or `"manual"`).
-- Mix of `"ok"` and `"failed"` / `"skipped"` → `"partial"`.
-- All results `"failed"` or `"skipped"`, none `"ok"` → `"skipped"`.
+
+```
+ok_count    = number of results with status "ok"
+other_count = number of results with status "failed" or "skipped"
+
+if ok_count > 0 and other_count == 0:
+    mode = provider.provider_name   # "gemini" or "manual"
+elif ok_count > 0 and other_count > 0:
+    mode = "partial"
+elif ok_count == 0 and other_count > 0:
+    # Determine whether the loop actually engaged (made API calls)
+    # or was cut short before any call.
+    # If we reach this point in service.run(), the loop always ran
+    # (pre-flight skips return before the loop). So all-failed means
+    # the system did engage but produced nothing.
+    mode = "failed"
+else:
+    # Empty prompts list — no loop iterations
+    mode = "skipped"
+```
+
+The `"failed"` mode is distinct from `"skipped"`:
+- `"skipped"` — the generation system returned from `_make_provider` before the loop started (no API calls were made).
+- `"failed"` — the loop ran and made API calls, but every individual call failed.
 
 **After the loop:**
 
@@ -468,7 +501,7 @@ for attempt in range(max_retries + 1):
 
 ### After Mermaid SVG, before `make_html()`
 
-Insert the following block in the `build()` function, after the Mermaid SVG block and before the `index.html` write:
+Insert the following block in the `build()` function, after the Mermaid SVG block and before the `index.html` write. The `manifest` variable does not exist at this point in `local_builder.py` — it is constructed later at the "Fix 6 — build manifest" block. **Do not assign `manifest["image_generation"]` here.**
 
 ```python
 # --- Image generation (Phase 1) ---
@@ -482,11 +515,25 @@ if p.get("image_provider") not in (None, "none"):
     if image_result.get("image_generation_reason"):
         r["image_generation_reason"] = image_result["image_generation_reason"]
     r["files"].extend(image_result.get("image_filenames", []))
-    if image_result.get("manifest_data"):
-        manifest["image_generation"] = image_result["manifest_data"]
+    # NOTE: manifest["image_generation"] is added below,
+    # after the manifest dict is constructed (see manifest construction site).
 ```
 
 The import is deferred inside the `if` block, so the `image_generation` package is never imported when `image_provider` is absent. This zero-overhead path guarantees that existing callers see no change in behaviour or timing.
+
+### Manifest construction site (after `manifest = { ... }` block)
+
+At the existing "Fix 6 — build manifest" block in `build()`, after the `manifest = { ... }` dict is fully assembled, add the image generation key:
+
+```python
+# Phase 1: add image_generation key to manifest if image generation ran
+if image_result and image_result.get("manifest_data"):
+    manifest["image_generation"] = image_result["manifest_data"]
+```
+
+This placement is mandatory. The `manifest` variable does not exist before this point — inserting the assignment anywhere earlier causes `NameError: name 'manifest' is not defined`.
+
+### `validate_request()` extension
 
 **Validation of `image_provider` and `manual_images`** is added to `validate_request()` in `local_builder.py`:
 
@@ -578,7 +625,7 @@ The function signature change is backward-compatible because `image_filenames` d
 
 ## `build_manifest.json` Additions
 
-The `image_generation` key is added to the manifest dict inside `build()` **after** the service returns, before the manifest is written to disk:
+The `image_generation` key is added to the manifest dict inside `build()` **after the manifest dict is constructed and after the service returns**, before the manifest is written to disk. See the "Manifest construction site" section above for the placement rule.
 
 ```json
 {
@@ -610,7 +657,7 @@ The key is absent when `image_provider` is `None` or `"none"` (preserving exact 
 `GeminiImageProvider.__init__` raises `GeminiDependencyError`. `_make_provider` catches this, logs `constants.MSG_DEPENDENCY_MISSING`, and returns a skipped-result dict with `image_generation_reason: "dependency_missing"`. The build continues.
 
 **Empty `illustration_prompts` list:**
-`service.run` iterates over an empty list, the loop body never executes, `results = []`, and mode is `"skipped"`. `image_generation_metadata.json` is written with an empty `images` list. No error.
+`service.run` iterates over an empty list, the loop body never executes, `results = []`, and mode is `"skipped"` (empty prompts — no loop iterations). `image_generation_metadata.json` is written with an empty `images` list. No error.
 
 **`manual_images` list shorter than `illustration_prompts`:**
 `ManualImageProvider.generate` raises `ManualImageError` for the out-of-bounds indices. The service records those as `status: "failed"`, `reason: "no_manual_image_for_index"`. Successfully supplied images are stored. Mode is `"partial"`.
@@ -622,16 +669,28 @@ If `(folder / filename).write_bytes(raw)` raises `OSError`, the exception is cau
 The `rendering_mode` calculation in `build()` reads `r["rendered"]["architecture_svg"]`, `png_ok`, and `pdf_ok`. None of these are modified by the image generation code path. The image generation result is written to `r["image_generation_mode"]` and `r["image_generation_reason"]` (separate keys). REQ-7 is enforced structurally: the two code paths do not share variables.
 
 **GeminiBillingError on the first image:**
-`service.run` catches `GeminiBillingError` from `_call_with_retry`, immediately marks all remaining images as `skipped / api_billing_required`, logs `constants.MSG_BILLING_REQUIRED`, writes metadata, and returns mode `"skipped"`. No further API calls are made.
+`service.run` catches `GeminiBillingError` from `_call_with_retry`, immediately marks the current and all remaining images as `skipped / api_billing_required`, logs `constants.MSG_BILLING_REQUIRED`, writes metadata, and returns mode `"skipped"`. No further API calls are made.
 
-**Total budget exceeded mid-run:**
-When `time.monotonic() - start_time > total_timeout_secs` at the start of a loop iteration, all remaining (not-yet-attempted) images are recorded as `status: "failed"`, `reason: "generation_budget_exceeded"`. The mode is `"partial"` if any images succeeded, `"skipped"` otherwise. Metadata is written and the method returns.
+**Total budget exceeded on first iteration:**
+When budget is exceeded at `i=1` (1-indexed), `prompts[i - 1:] = prompts[0:]` captures all prompts including the current one. This is the correct behaviour — none have been attempted yet.
+
+**Budget exceeded mid-run with some successes:**
+If budget is exceeded at `i=3` after two successful images, `prompts[i - 1:] = prompts[2:]` records prompts 3 onwards as `"failed"`. Mode is `"partial"` (successes at indices 1, 2; failures at indices 3+).
+
+**All images fail (generic errors, not billing):**
+Mode is `"failed"`. `image_generation_reason` is not set (omitted from return dict). The per-image `reason` fields in the manifest carry the individual error messages. `image_generation_metadata.json` is written.
 
 **Model returns no image data:**
 If `interaction.output_image is None` or `interaction.output_image.data is None`, `GeminiAPIError` is raised with message `"API returned no image data (model may have refused the prompt)"`. This is treated as a per-image failure — the loop continues to the next prompt.
 
 **SDK constructor `api_key` incompatibility:**
 If `genai.Client(api_key=config.api_key)` raises `TypeError`, the fallback sets `os.environ.setdefault("GEMINI_API_KEY", config.api_key)` and retries `genai.Client()`. If that also fails, the exception is wrapped in `GeminiDependencyError`.
+
+**Billing error with "upgrade" in message, HTTP 429:**
+The `429` with "upgrade" text matches `("upgrade" in message) and (status in (401, 403, 429))` → `GeminiBillingError`. This is correct: a 429 that explicitly references billing/upgrade is a billing restriction, not a transient rate limit.
+
+**Rate-limit error (429) with text "quota exceeded, upgrade to increase rate limits":**
+This message contains "upgrade" AND status is 429, so it matches the billing guard. This is intentional: when the API signals that the quota requires a plan upgrade, it is a billing limitation. A pure transient rate limit (429 without billing language) would not match and would be correctly classified as `GeminiRateLimitError`.
 
 ---
 
@@ -645,10 +704,10 @@ If `genai.Client(api_key=config.api_key)` raises `TypeError`, the fallback sets 
 | `GeminiImageProvider.__init__` | SDK Client constructor fails | Yes (service catches) | `GeminiDependencyError` | ERROR |
 | `GeminiImageProvider.generate` | No image in response | Per-image failure | `GeminiAPIError` | WARNING |
 | `GeminiImageProvider.generate` | Auth error | Per-image failure | `GeminiAuthError` | ERROR |
-| `GeminiImageProvider.generate` | Billing not enabled | Aborts all remaining | `GeminiBillingError` | ERROR |
-| `GeminiImageProvider.generate` | Rate limit | Yes (retried up to max_retries) | `GeminiRateLimitError` after exhaustion | WARNING per retry |
+| `GeminiImageProvider.generate` | Billing not enabled (billing language AND 401/403/429) | Aborts all remaining | `GeminiBillingError` | ERROR |
+| `GeminiImageProvider.generate` | Rate limit (429 without billing language) | Yes (retried up to max_retries) | `GeminiRateLimitError` after exhaustion | WARNING per retry |
 | `GeminiImageProvider.generate` | Timeout | Yes (retried) | `GeminiTimeoutError` after exhaustion | WARNING per retry |
-| `service.run` | Total budget exceeded | Per-image failure for remaining | Mode `"partial"` or `"skipped"` | WARNING |
+| `service.run` | Total budget exceeded | Per-image failure for remaining | Mode `"partial"` or `"failed"` | WARNING |
 | `ImageValidationService.validate` | Bad magic bytes / too small / tiny dims | Per-image failure | `ImageValidationError` | WARNING |
 | `ManualImageProvider.__init__` | Malformed base64 | No (request 400) | `ManualImageError` → validation error | — |
 | `ManualImageProvider.generate` | Index out of bounds | Per-image failure | `ManualImageError` | WARNING |
@@ -683,31 +742,23 @@ If `genai.Client(api_key=config.api_key)` raises `TypeError`, the fallback sets 
 - `NullImageProvider` — trivial; confirms it raises `ImageGenerationError`.
 - `ImageMetadataRepository.record` — constructed with a `tmp_path` fixture; tests atomic write and OSError handling.
 - `ImageGenerationService._make_provider` — with a monkeypatched `GeminiImageProvider`; tests all provider selection paths including budget-exceeded.
+- `GeminiImageProvider` error mapping — confirm that the billing guard with parentheses correctly requires both keyword-in-message AND status-in-set before raising `GeminiBillingError`. Test: mock exception with `status=200` and `"billing"` in message → must raise `GeminiAPIError`, not `GeminiBillingError`.
 
 **Integration-testable with mock provider:**
 - `ImageGenerationService.run` with a stub `ImageGenerationProvider` that returns fixture bytes or raises domain exceptions, combined with a real `tmp_path` folder.
+- Mode determination for all five modes (`"gemini"`, `"manual"`, `"skipped"`, `"partial"`, `"failed"`).
 
 **Requires real API key (smoke test only, not in CI):**
 - `tests/phase1/smoke_gemini.py` — calls `GeminiImageProvider.generate` with a real key, checks that returned bytes pass `ImageValidationService.validate`.
 
 ---
 
-## Review Response Notes (Revision 2)
+## Review Response Notes (Revision 3)
 
 | Finding | Action taken |
 |---|---|
-| **F-01 (HIGH)** — No guard for `interaction.output_image` being `None` | Added explicit `None` check with `GeminiAPIError` raise in `GeminiImageProvider.generate` |
-| **F-02 (HIGH)** — `8K` valid only for `gemini-nano-banana-3`; config allows invalid combos | Added cross-validation step in `config.py`; also documented in REQ-5 |
-| **F-03 (HIGH)** — Missing exact log strings; no `reason` field in `run()` return | Added `constants.py` with `MSG_NO_API_KEY` and `MSG_BILLING_REQUIRED`; added `image_generation_reason` to `run()` return dict; documented in REQ-19 and REQ-20 |
-| **F-04 (HIGH)** — Error mapping uses `google.api_core` exceptions (wrong package) | Replaced class-name mapping with status-code + message-string inspection; `google.api_core` never imported; documented in REQ-NF-1 |
-| **F-05 (MEDIUM)** — `imghdr` removed in Python 3.13 | Removed all `imghdr` references; validation section explicitly states pure-Python parsing only |
-| **F-06 (MEDIUM)** — `NullImageProvider()` constructed in short-circuit path unnecessarily | Short-circuit path now returns immediately without constructing any provider; `NullImageProvider` role clarified |
-| **F-07 (MEDIUM)** — Total timeout budget not enforced; hung builds possible | Added `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS` to config (default 300s) with budget guard in `service.run()` per-image loop |
-| **F-08 (MEDIUM)** — `genai.Client(api_key=...)` unverified | Added `TypeError` fallback with `os.environ.setdefault` secondary path in `GeminiImageProvider.__init__` |
-| **F-09 (MEDIUM)** — Exact log strings not defined in design | Defined in `constants.py`; referenced from both design and acceptance criteria |
-| **F-10 (MEDIUM)** — Input validation table wrong about when image-byte validation fires | Table corrected: `validate_request()` checks string syntax only; byte validation is explicitly `service.run()` layer with per-image manifest outcome |
-| **F-11 (MEDIUM)** — `_render_illustration` silent fallback not stated | Docstring and design section now explicitly state that a missing match is correct fallback behaviour, not an error |
-| **F-12 (NIT)** — `record()` return value flow not shown in service pseudocode | `manifest_data = ImageMetadataRepository(folder).record(...)` assignment shown explicitly in service pseudocode; `None` handling documented |
-| **F-13 (NIT)** — `providers/__init__.py` eager import could break lazy protection | Added explicit warning to `gemini.py` spec: no `google.genai` import at module level |
-| **F-14 (NIT)** — Assumption 2 redundant endpoint URL | Removed endpoint URL from assumptions; Assumption 2 now states SDK encapsulates it |
-| **F-15 (NIT)** — Hardcoded test counts in AC | Counts removed from AC-6, AC-7, AC-8; replaced with "all tests pass, zero failures" |
+| **N-01 (HIGH)** — Operator-precedence bug in billing-error guard | Fixed: outer parentheses added to the billing guard in `GeminiImageProvider.generate` error mapping. The comment in the code explicitly states why parentheses are required. Added a note to the `exceptions.py` section documenting the classification rule. Added a testability note for a negative test case (status=200, "billing" in message → must NOT raise GeminiBillingError). |
+| **N-02 (HIGH)** — Off-by-one index in budget-guard pseudocode | Fixed: budget guard now uses `prompts[i - 1:]` with `start=i`. Added an inline comment explaining the index arithmetic. Added two concrete examples (budget exceeded on first iteration, budget exceeded mid-run) in the Edge Cases section. |
+| **N-03 (MEDIUM)** — `manifest["image_generation"]` assigned before `manifest` exists | Fixed: the integration code snippet no longer includes the `manifest["image_generation"]` assignment. A new "Manifest construction site" section documents the placement of this line after the manifest dict is constructed. The placement rule is stated in a prominent NOTE comment in the integration snippet. |
+| **N-04 (MEDIUM)** — `"skipped"` mode overloaded for pre-flight and all-failed-runtime cases | Fixed: `"failed"` introduced as a fifth mode value. Mode determination now explicitly distinguishes `"skipped"` (loop never ran) from `"failed"` (loop ran, all calls failed). The mode table, mode determination pseudocode, metadata schema, and error handling summary are all updated. `image_generation_reason` is omitted for `"failed"` mode. |
+| **N-05 (NIT)** — `MSG_DEPENDENCY_MISSING` untested with no documented rationale | Fixed: `constants.py` section updated to note that `MSG_DEPENDENCY_MISSING` is defined for canonical reference but is not acceptance-tested. Cross-reference to REQ-19 added. |

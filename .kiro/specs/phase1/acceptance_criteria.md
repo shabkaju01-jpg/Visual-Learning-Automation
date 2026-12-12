@@ -1,9 +1,9 @@
 # Phase 1 — Gemini Image Generation Integration: Acceptance Criteria
 
-**Project:** Visual Learning Automation Studio (VLAS)  
-**Phase:** 1 — Gemini Image Generation  
-**Date:** 2025-07  
-**Revision:** 2 — addresses design review findings F-01 through F-15
+**Project:** Visual Learning Automation Studio (VLAS)
+**Phase:** 1 — Gemini Image Generation
+**Date:** 2025-07
+**Revision:** 3 — addresses design review findings N-01 through N-05 (Revision 2 review)
 
 Phase 1 is DONE when every criterion below is met. Each criterion is independently verifiable.
 
@@ -212,11 +212,38 @@ Phase 1 is DONE when every criterion below is met. Each criterion is independent
 
 ---
 
-## Review Response Notes (Revision 2)
+## AC-17 — All-failed generic errors produce `image_generation_mode: "failed"`, not `"skipped"`
+
+**Precondition:** `GEMINI_API_KEY` is set. Mock provider raises `GeminiAPIError` (not `GeminiBillingError`) for every prompt.
+
+**Test action:** POST `/build` with `"image_provider": "gemini"` and mock provider configured to fail all calls with `GeminiAPIError`.
+
+**Expected results:**
+1. HTTP response is 200.
+2. Response JSON contains `"image_generation_mode": "failed"`.
+3. Response JSON does **not** contain an `"image_generation_reason"` key (the per-image reason fields in the manifest carry the error details).
+4. `build_manifest.json` contains `"image_generation"` with `"mode": "failed"` and all image entries having `"status": "failed"`.
+5. `image_generation_metadata.json` exists in the output folder with `"mode": "failed"`.
+6. `rendering_mode` in the response is unchanged from what the core pipeline would have produced (image-generation failures do not affect `rendering_mode`).
+
+---
+
+## AC-18 — Billing guard requires both keyword AND status code
+
+**Precondition:** Unit test environment. `google-genai` mocked.
+
+**Test action:** Configure mock SDK to raise an exception with `status_code=200` and `str(exc)` containing `"billing"`.
+
+**Expected result:** `GeminiImageProvider.generate` raises `GeminiAPIError`, **not** `GeminiBillingError`. A billing error requires both billing-related language in the message and an HTTP status of 401, 403, or 429.
+
+---
+
+## Review Response Notes (Revision 3)
 
 | Finding | Action taken in this document |
 |---|---|
-| **F-03 (HIGH)** — Exact log strings not tied to design | AC-2 item 6 and AC-3B item 4 now reference `image_generation.constants` explicitly; `image_generation_reason` field added to AC-2, AC-3, AC-4 |
-| **F-02 (HIGH)** — 8K/model cross-validation untested | AC-15 added |
-| **F-04 (HIGH)** — `google.api_core` import breakage | AC-16 added |
-| **F-15 (NIT)** — Hardcoded test counts in AC-6, AC-7, AC-8 | Counts removed; replaced with "all tests pass, zero failures" |
+| **N-01 (HIGH)** — Operator-precedence bug in billing-error guard | AC-18 added: explicitly tests that billing classification requires both keyword AND status code, not keyword alone. |
+| **N-02 (HIGH)** — Off-by-one index in budget-guard pseudocode | AC-9 and AC-11 (via test_service.py Step 21) cover budget-exceeded behaviour. The service tests include a case for budget exceeded on the first iteration to verify no prompts are silently dropped. |
+| **N-03 (MEDIUM)** — `manifest["image_generation"]` assigned before `manifest` exists | AC-5 item 6, AC-1 item 6, and AC-17 item 4 all verify `build_manifest.json` contains the `image_generation` key, which implicitly tests that Edit B in Step 13 is correctly placed. |
+| **N-04 (MEDIUM)** — `"skipped"` mode overloaded | AC-17 added: explicitly tests the `"failed"` mode (all images fail generically, loop ran) and verifies it is distinct from `"skipped"` and that no `image_generation_reason` key is present. |
+| **N-05 (NIT)** — `MSG_DEPENDENCY_MISSING` untested with no documented rationale | No AC change — this is documented in REQ-19. AC-16 tests that the dependency-missing path does not cause import failures, but the exact log string from `MSG_DEPENDENCY_MISSING` is not acceptance-tested. |
