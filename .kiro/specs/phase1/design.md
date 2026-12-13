@@ -4,7 +4,7 @@
 **Phase:** 1 — Gemini Image Generation
 **Technology stack:** Python 3.11+, `google-genai` SDK (optional), `local_builder.py` HTTP server
 **Date:** 2025-07
-**Revision:** 5 — addresses ChatGPT review findings F-01 through F-09 (Revision 4 review)
+**Revision:** 6 — Wave 1: correct API surface selection (Gemini Developer API, `gemini-nano-banana-3`, `genai.Client(api_key=...)`, `google-genai>=3.9,<4`)
 
 ---
 
@@ -96,7 +96,7 @@ Reads environment variables at startup into a frozen dataclass `ImageGenerationC
 @dataclass(frozen=True)
 class ImageGenerationConfig:
     api_key: str | None           # GEMINI_API_KEY; None if not set or empty
-    model: str                    # GEMINI_IMAGE_MODEL; default "gemini-nano-banana-3"
+    model: str                    # GEMINI_IMAGE_MODEL; default "gemini-nano-banana-3" (confirmed: aistudio.google.com/docs/image-generation)
     image_size: str               # GEMINI_IMAGE_SIZE; default "1K"
     aspect_ratio: str             # GEMINI_IMAGE_ASPECT_RATIO; default "4:3"
     max_retries: int              # GEMINI_IMAGE_MAX_RETRIES; default 3
@@ -165,14 +165,18 @@ Using `Protocol` (structural subtyping) rather than an ABC lets all three provid
 **Constructor** `__init__(self, config: ImageGenerationConfig)`:
 
 1. Attempts `from google import genai` inside the constructor body. Raises `GeminiDependencyError` if the import fails.
-2. Constructs `genai.Client(api_key=config.api_key)` directly. The `google-genai` SDK (version ≥ 1.0.0) accepts `api_key` as a constructor keyword argument — this is confirmed in the SDK README and the official quickstart. **No `TypeError` fallback is needed or used.** The env-mutation fallback present in Revision 4 is removed (finding F-04 and F-08).
+2. Constructs `genai.Client(api_key=config.api_key)` directly. The `google-genai` SDK (version ≥ 1.0.0) accepts `api_key` as a constructor keyword argument — this is confirmed in the SDK README and the official quickstart. **No `TypeError` fallback is needed or used.** The env-mutation fallback present in Revision 4 is removed (finding F-04 and F-08). Wave 1 (Revision 6) re-confirmed this in the PyPI README "Create a client" section: `genai.Client(api_key='GEMINI_API_KEY')`.
 
    ```python
+   # Wave 1 — confirmed canonical constructor call (Revision 6)
+   # Source: https://pypi.org/project/google-genai/ — "Create a client" section
+   # Source: https://aistudio.google.com/docs/image-generation — Python examples
    try:
        self._client = genai.Client(api_key=config.api_key)
    except Exception as exc:
+       safe_msg = _redact_key(str(exc), config.api_key)
        raise GeminiDependencyError(
-           f"SDK Client() construction failed: [REDACTED error details]"
+           f"SDK Client() construction failed: {safe_msg}"
        ) from exc
    ```
 
@@ -222,6 +226,10 @@ except Exception as exc:
 
 1. Calls:
    ```python
+   # Wave 1 — confirmed API call (Revision 6)
+   # Source: https://aistudio.google.com/docs/image-generation — Python multi-turn editing example
+   # response_format is used here to control mime_type, aspect_ratio, image_size.
+   # The basic call without response_format defaults to PNG (confirmed in text-to-image example).
    interaction = self._client.interactions.create(
        model=self._model,
        input=prompt,
@@ -924,3 +932,18 @@ Under the parenthesised billing guard, status 200 is not in `(401, 403, 429)`, s
 | **F-03 (MEDIUM)** — `validate_request()` does not validate base64 syntax; `ManualImageError` from constructor propagates as non-structured 400 | **Fixed.** The `validate_request()` extension now includes `base64.b64decode(item, validate=True)` per entry. The input validation rules table is updated. The error handling summary table's `ManualImageProvider.__init__` row now correctly reflects that this 400 path is now fully realised in `validate_request()`, not in the constructor. The `ManualImageProvider` constructor section is updated with a note about the corrected production path. A new testability note documents the integration test for this path. |
 | **F-04 (MEDIUM)** — `os.environ.setdefault` in `TypeError` fallback may permanently mutate process environment undocumented | **Fixed.** `setdefault` replaced with a plain `os.environ["GEMINI_API_KEY"] = config.api_key` assignment. The constructor code, inline comments, and the edge cases section now explicitly document that this mutation is intentional, permanent for the process lifetime, and that test cases requiring `GEMINI_API_KEY` to be absent must guard against it using `unittest.mock.patch.dict(os.environ, clear=True)`. |
 | **F-05 (NIT)** — `gemini-2.5-flash-image` exclusion unexplained | **Fixed.** The `config.py` section now includes an explicit bulleted note explaining the exclusion: legacy model, feasibility research Section 1 recommends migration to `gemini-3.1-flash-lite-image`. The input validation rules table's model allowlist footnote now also states this. |
+
+---
+
+## Review Response Notes (Wave 1 — Revision 6)
+
+This revision corrects the API architecture selection as required by the Revision 6 Correction and Verification mandate.
+
+| Item | Finding | Resolution |
+|---|---|---|
+| **Model default** | `config.py` defaults to `gemini-nano-banana-3` | **Confirmed correct.** Official docs list `gemini-nano-banana-3` as the latest Nano Banana model. No change needed. Source: `aistudio.google.com/docs/image-generation` — Model selection section. |
+| **SDK constructor** | Design.md pseudocode for `genai.Client()` lacked `_redact_key` sanitisation in exception path | **Fixed.** Constructor pseudocode updated to include `_redact_key(str(exc), config.api_key)` before wrapping in `GeminiDependencyError`. Source URL added. |
+| **SDK call** | `response_format` usage confirmed | **Confirmed.** `response_format={"type":"image","mime_type":"image/jpeg","aspect_ratio":...,"image_size":...}` is used in the official multi-turn editing Python example. Source URL added to the generate() pseudocode. |
+| **SDK version constraint** | `google-genai>=3.9,<4` | **Confirmed.** 3.9.0 is the latest stable release on PyPI. No change needed. |
+| **Option B (Vertex AI / Imagen 3)** | Could not be used for image generation | **Disqualified.** Official docs: "Imagen models are shut down. Use Nano Banana models for all image generation tasks." Source: `aistudio.google.com/docs/image-generation` — callout box. |
+| **API surface consistency** | All three elements (auth/endpoint/model) must use the same surface | **Verified.** Option A is internally consistent: `genai.Client(api_key=...)` authenticates to `generativelanguage.googleapis.com/v1beta/interactions` using model `gemini-nano-banana-3`. All three elements belong to the Gemini Developer API surface. |

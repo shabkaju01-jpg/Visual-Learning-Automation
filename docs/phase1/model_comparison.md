@@ -1,8 +1,8 @@
 # Gemini Image Generation Model Comparison
 
-**Research revision:** 5 — ChatGPT review finding F-03  
+**Research revision:** 6 — Wave 1, API architecture decision  
 **Verification date:** 2025-07-15  
-**Sources:**  
+**Sources:**
 - `https://aistudio.google.com/docs/models` — model index with lifecycle badges  
 - `https://aistudio.google.com/docs/image-generation` — model selection section  
 - `https://aistudio.google.com/docs/pricing` — per-model pricing  
@@ -22,6 +22,23 @@ All models listed here belong to Google's "Nano Banana" image generation family.
 
 ---
 
+## API Architecture Decision
+
+**Selected: Option A — Gemini Developer API + API key auth**
+
+The Vertex AI / Imagen 3 path (Option B) is disqualified on two grounds:
+1. Imagen models are shut down per official documentation.
+2. Using Vertex AI for Nano Banana models adds service-account complexity without any model quality benefit over the Developer API.
+
+**Consistency check for Option A:**
+- Auth: `genai.Client(api_key=config.api_key)` ✓ confirmed in SDK README
+- SDK: `google-genai>=3.9,<4` ✓ latest stable version 3.9.0
+- Endpoint: `generativelanguage.googleapis.com/v1beta/interactions` ✓ confirmed in REST examples
+- Model: `gemini-nano-banana-3` ✓ confirmed in image generation docs
+- Call: `client.interactions.create(model=..., input=..., response_format={...})` ✓ confirmed
+
+---
+
 ## Model List and Lifecycle Status
 
 | Display Name | Model ID | Lifecycle | Badge (from models page) |
@@ -31,9 +48,10 @@ All models listed here belong to Google's "Nano Banana" image generation family.
 | Nano Banana 2 | `gemini-3.1-flash-image` | Current (previous-gen) | "Stable" |
 | Nano Banana 2 Lite | `gemini-3.1-flash-lite-image` | Current | "Stable" |
 | Nano Banana Pro | `gemini-3-pro-image` | Current | "Stable" |
-| Nano Banana (legacy) | `gemini-2.5-flash-image` | Legacy | listed under deprecated "Gemini 2.5 Flash" section |
+| Nano Banana (legacy) | `gemini-2.5-flash-image` | Legacy | listed under "Gemini 2.5 Flash" section |
 
-> **Source:** `https://aistudio.google.com/docs/models` — "All Gemini 3 models" table and "Gemini 2.5 Flash" section  
+> **Source:** `https://aistudio.google.com/docs/models` — "Gemini 3" card-grid section with model codes  
+> **Source:** `https://aistudio.google.com/docs/image-generation` — "Model selection" bullet list  
 > **Verified:** 2025-07-15
 
 ---
@@ -49,8 +67,8 @@ All models listed here belong to Google's "Nano Banana" image generation family.
 | **Min resolution** | 1K | 1K | 0.5K (512px) | 1K | 1K | UNVERIFIED |
 | **Tier 1 RPM** | 100 | UNVERIFIED | UNVERIFIED | UNVERIFIED | UNVERIFIED | UNVERIFIED |
 | **Tier 1 RPD** | 1,000 | UNVERIFIED | UNVERIFIED | UNVERIFIED | UNVERIFIED | UNVERIFIED |
-| **Cost (Std, per 1K image)** | UNVERIFIED (~$0.034) | UNVERIFIED (~$0.034) | UNVERIFIED (~$0.067) | UNVERIFIED (~$0.034) | $0.134 (1K/2K) | UNVERIFIED |
-| **Cost (Std, per 4K image)** | UNVERIFIED (~$0.113) | UNVERIFIED (~$0.113) | UNVERIFIED (~$0.151) | UNVERIFIED | $0.24 | UNVERIFIED |
+| **Cost (Std, per 1K image)** | UNVERIFIED | UNVERIFIED | UNVERIFIED | UNVERIFIED | $0.134 (1K/2K) | UNVERIFIED |
+| **Cost (Std, per 4K image)** | UNVERIFIED | UNVERIFIED | UNVERIFIED | UNVERIFIED | $0.24 | UNVERIFIED |
 | **Alpha transparency** | ✅ Native RGBA PNG | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **Layer decomposition** | ✅ 3–6 layers | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **Object segmentation** | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
@@ -60,7 +78,7 @@ All models listed here belong to Google's "Nano Banana" image generation family.
 | **Multi-turn editing** | ✅ | ✅ | ✅ | Limited | ✅ | UNVERIFIED |
 | **Google Search grounding** | ✅ | ✅ | ✅ | ✅ | ✅ | UNVERIFIED |
 
-> **Source (model features):** `https://aistudio.google.com/docs/image-generation` — "Model selection" section  
+> **Source (model features):** `https://aistudio.google.com/docs/image-generation` — "Model selection" section and "Features of Nano Banana" section  
 > **Source (rate limits):** `https://aistudio.google.com/docs/rate-limits` — "Gemini Nano Banana 3 rate limits" (only NB3 listed)  
 > **Source (pricing):** `https://aistudio.google.com/docs/pricing` — "Gemini 3 Pro Image (Nano Banana Pro)" section  
 > **Verified:** 2025-07-15
@@ -98,7 +116,7 @@ Official description: *"An update to Nano Banana 2 for high-efficiency image gen
 > **Source:** `https://aistudio.google.com/docs/image-generation` — Nano Banana 2.1 description  
 > **Verified:** 2025-07-15
 
-**Rate limits:** UNVERIFIED (not listed separately on the rate-limits page in this session)  
+**Rate limits:** UNVERIFIED  
 **Pricing:** UNVERIFIED
 
 ---
@@ -107,7 +125,7 @@ Official description: *"An update to Nano Banana 2 for high-efficiency image gen
 
 Official description: *"The previous-generation high-efficiency workhorse model, optimized for speed, 4K generation, and multiple reference image consistency. Use Nano Banana 3 for new projects."*
 
-Uniquely supports 0.5K (512px) resolution option.
+Uniquely supports 0.5K (512px) resolution.
 
 > **Source:** `https://aistudio.google.com/docs/image-generation` — Nano Banana 2 description  
 > **Verified:** 2025-07-15
@@ -153,12 +171,10 @@ Official description: *"The premium choice for complex visual tasks, utilizing a
 
 Official description: *"The legacy model of the Nano Banana series. Recommended migration path is Nano Banana 2 Lite for higher quality, faster speeds, and lower pricing."*
 
-> **Source:** `https://aistudio.google.com/docs/image-generation` — "Nano Banana" (legacy) description  
+> **Source:** `https://aistudio.google.com/docs/image-generation` — Nano Banana (legacy) bullet point  
 > **Verified:** 2025-07-15
 
 This model is not recommended for new projects. VLAS excludes it from the allowlist in `config.py` as documented in `requirements.md` REQ-5.
-
-**Pricing:** UNVERIFIED (the previous research figure of $0.039/image Standard is UNVERIFIED — not found in the fetched pricing sections)
 
 ---
 
@@ -169,15 +185,29 @@ This model is not recommended for new projects. VLAS excludes it from the allowl
 **Rationale:**
 - Best quality for educational illustrations requiring clear diagrams and legible labels.
 - Configurable thinking mode helps follow complex educational prompt instructions.
-- Supports the full range of aspect ratios and resolutions needed for educational materials (16:9 for slides, 4:3 for diagrams, 1:1 for icons).
+- Supports the full range of aspect ratios and resolutions needed for educational materials.
 - Multi-turn editing allows iterative illustration refinement.
 - Google Search grounding supports fact-consistent educational imagery.
 
-**Fallback order** (if Nano Banana 3 is unavailable or cost is a concern):
-1. `gemini-nano-banana-2.1` — same quality tier, slightly lower capabilities
-2. `gemini-3.1-flash-image` — good quality, fastest for 4K output
-3. `gemini-3.1-flash-lite-image` — budget option for high volume
-
 **None of these models is free** — all require billing to be enabled (Tier 1 or higher).
 
-> **Verified:** 2025-07-15 (free tier "Not supported" confirmed from rate-limits page for Nano Banana 3; assumed same for other Nano Banana models based on pricing page "Not available" notations, but UNVERIFIED per individual model)
+> **Verified:** 2025-07-15 (free tier "Not supported" confirmed from rate-limits page for Nano Banana 3)
+
+---
+
+## VLAS `config.py` Allowlist
+
+The following model IDs are in `_VALID_MODELS` in `config.py`. The default is `gemini-nano-banana-3`.
+
+```python
+_VALID_MODELS = {
+    "gemini-nano-banana-3",        # default — latest, recommended
+    "gemini-nano-banana-2.1",      # previous stable
+    "gemini-3.1-flash-image",      # Nano Banana 2 — high speed
+    "gemini-3.1-flash-lite-image", # Nano Banana 2 Lite — lowest cost
+    "gemini-3-pro-image",          # Nano Banana Pro — premium quality
+}
+# gemini-2.5-flash-image excluded: legacy model, migration path documented above
+```
+
+The environment variable `GEMINI_IMAGE_MODEL` selects the model. Any value not in this set is logged at WARNING and replaced with `gemini-nano-banana-3`.

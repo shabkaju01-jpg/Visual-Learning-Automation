@@ -4,7 +4,7 @@
 **Phase:** 1 — Gemini Image Generation
 **Base branch:** phase1-gemini worktree (built on Phase 0 corrections)
 **Date:** 2025-07
-**Revision:** 5 — addresses ChatGPT review findings F-01 through F-09 (Revision 4 review)
+**Revision:** 6 — Wave 1: API architecture decision confirmed (Option A: Gemini Developer API, `gemini-nano-banana-3`, `genai.Client(api_key=...)`, `google-genai>=3.9,<4`)
 
 ---
 
@@ -227,3 +227,17 @@ See `acceptance_criteria.md` for the complete, testable list.
 | **F-03 (MEDIUM)** — `validate_request()` does not check base64 syntax; `ManualImageError` from constructor propagates as non-structured 400 | **Addressed.** REQ-3 updated to require base64 syntax validation inside `validate_request()` using `base64.b64decode(item, validate=True)`. REQ-3a added as a standalone requirement documenting this boundary (base64 syntax → 400 from `validate_request`; image bytes → per-image failure from `ImageValidationService`). The error handling table in design.md will reflect this corrected path. |
 | **F-04 (MEDIUM)** — `os.environ.setdefault` in `TypeError` fallback may not behave as intended and permanently mutates process environment undocumented | **Addressed** in design.md (see that document's review response). No requirements change needed — this is a design/implementation concern, not a requirements-level decision. |
 | **F-05 (NIT)** — `gemini-2.5-flash-image` exclusion from allowlist unexplained | **Addressed.** REQ-5 updated with an explicit sentence explaining the exclusion: legacy model, feasibility research Section 1 recommends migration to `gemini-3.1-flash-lite-image`. |
+
+## Review Response Notes (Wave 1 — Revision 6)
+
+| Item | Verification | Outcome |
+|---|---|---|
+| **API surface selection (Option A vs B)** | Official docs confirm Imagen is shut down; Nano Banana models are available on Developer API | **Option A selected and confirmed.** No requirements changes needed. |
+| **Default model `gemini-nano-banana-3`** | Confirmed in `aistudio.google.com/docs/image-generation` model selection section | **Correct. No change.** |
+| **SDK version `google-genai>=3.9,<4`** | 3.9.0 is current stable release on PyPI (`pypi.org/pypi/google-genai/json`) | **Correct. No change.** |
+| **`GEMINI_API_KEY` env var** | SDK README "Create a client": `genai.Client(api_key='GEMINI_API_KEY')` — API key name confirmed | **Correct. No change.** |
+| **`GEMINI_IMAGE_MODEL` default** | `gemini-nano-banana-3` is confirmed latest Nano Banana model | **Correct. No change.** |
+| **`GEMINI_IMAGE_SIZE` default `1K`** | `1K` confirmed supported on all Nano Banana models | **Correct. No change.** |
+| **`GEMINI_IMAGE_ASPECT_RATIO` default `4:3`** | `4:3` confirmed in supported aspect ratio set | **Correct. No change.** |
+| **`response_format` parameter** | Confirmed used in multi-turn Python example for format/size control | **Correct. No change.** |
+| **8K cross-validation** | 8K confirmed as `gemini-nano-banana-3`-only feature | **Correct. No change.** |
