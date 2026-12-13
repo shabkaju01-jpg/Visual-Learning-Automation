@@ -387,7 +387,15 @@ Install with: `npm install` from the project root, then `npx playwright install 
 | Mermaid CLI fallback chain | ✅ Implemented | Project-local node_modules → global → npx |
 | Playwright subprocess error handling | ✅ Implemented | Non-zero exit becomes a warning and a manifest error entry; PNG and PDF outcomes tracked separately; build continues |
 | `model` field override in webhook | ✅ Implemented | n8n node 2 reads `$json.body.model`, defaults to `qwen3:4b` |
-| Gemini illustration generation | ⚠️ Manual handoff | Prompts saved to file; no API or browser automation |
+| Gemini illustration generation | ✅ Implemented (Phase 1) | `image_generation/` package; `GeminiImageProvider`; optional — requires `GEMINI_API_KEY` and paid tier |
+| Manual image upload (`image_provider=manual`) | ✅ Implemented (Phase 1) | `ManualImageProvider`; accepts base64 images in `/build` request; always available |
+| Image generation provider architecture | ✅ Implemented (Phase 1) | `ImageGenerationProvider` Protocol; `GeminiImageProvider`, `ManualImageProvider`, `NullImageProvider` |
+| Image byte validation (magic bytes, size, dimensions) | ✅ Implemented (Phase 1) | `ImageValidationService` — JPEG/PNG magic bytes, ≥4096 bytes, ≥128×128 px |
+| Image generation metadata (`image_generation_metadata.json`) | ✅ Implemented (Phase 1) | `ImageMetadataRepository` — atomic write; records mode, model, per-image results |
+| `image_generation_mode` in `/build` response | ✅ Implemented (Phase 1) | Five values: `gemini`, `manual`, `skipped`, `partial`, `failed`; omitted for no-provider requests |
+| `image_generation_reason` in `/build` response | ✅ Implemented (Phase 1) | Companion field for `mode=skipped`; values: `no_api_key`, `api_billing_required`, `dependency_missing` |
+| HTML `<img>` embedding for illustration images | ✅ Implemented (Phase 1) | `make_html()` + `_render_illustration()` helper; text-card fallback for failed/absent images |
+| Phase 1 unit test suite | ✅ Implemented (Phase 1) | `tests/phase1/` — 45 passed, 22 skipped (require live builder), 0 failed |
 | Canva layout and export | ⚠️ Manual handoff | User follows guidance in `README.md` and `prompts.md` |
 | ChatGPT accuracy review | ⚠️ Manual handoff | Prompt template provided in `prompts.md` |
 | Docker / container support | 🔲 Not implemented | README notes host-network considerations only |

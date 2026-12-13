@@ -437,7 +437,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8765/health" -Method Get
 **Content-Type:** `application/json`  
 **Body size limit:** 1 byte to 2,000,000 bytes (2 MB), enforced by `do_POST`
 
-**Request body schema:**
+**Request body schema (Phase 1 — includes image generation fields):**
 
 ```json
 {
@@ -446,6 +446,8 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8765/health" -Method Get
   "language": "string (optional)",
   "output": "string (optional)",
   "aspect_ratio": "string (optional)",
+  "image_provider": "string (optional) — 'gemini', 'manual', or 'none'",
+  "manual_images": ["base64-string (required when image_provider is 'manual')"],
   "content": {
     "title": "string",
     "subtitle": "string",
@@ -466,7 +468,143 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8765/health" -Method Get
 }
 ```
 
-**Success response (HTTP 200) — clean run:**
+### Phase 1 request field reference
+
+| Field | Type | Required | Validation |
+|---|---|---|---|
+| `image_provider` | string | No | Must be `"gemini"`, `"manual"`, or `"none"` if present. Omitting is equivalent to `"none"` — full backward compatibility. |
+| `manual_images` | list | Conditional | Required when `image_provider` is `"manual"`. Must be a list of 1–20 non-empty strings. Each entry must be a syntactically valid base64-encoded string (validated with `base64.b64decode(item, validate=True)`). An entry that fails this check produces a 400 response with field `manual_images[N]`. Image-byte validation (magic bytes, size, dimensions) is performed inside `ImageValidationService` — a byte-level rejection records a per-image failure in the manifest, not a 400 response. |
+
+Omitting `image_provider` or supplying `"none"` preserves the full Phase 0 response contract. No new keys appear in the response.
+
+**Success response (HTTP 200) — with image generation (Gemini, all images OK):**
+```json
+{
+  "status": "completed",
+  "execution_id": "3f2c1a90-6f9d-4f52-9d1e-2c7ba51f4083",
+  "folder": "J:\\...\\output\\rag-architecture-20261211-143022-4b68c0",
+  "files": [
+    "learning_content.json",
+    "explanations.md",
+    "architecture.mmd",
+    "illustration_prompts.md",
+    "illustration_1.jpg",
+    "illustration_2.jpg",
+    "illustration_3.jpg",
+    "architecture.svg",
+    "index.html",
+    "infographic.png",
+    "infographic.pdf",
+    "build_manifest.json"
+  ],
+  "rendered": {
+    "architecture_svg": true,
+    "infographic_png": true,
+    "infographic_pdf": true
+  },
+  "warnings": [],
+  "missing_artifacts": [],
+  "dependency_hints": [],
+  "rendering_mode": "full",
+  "image_generation_mode": "gemini"
+}
+```
+
+**Success response (HTTP 200) — image generation skipped (no API key):**
+```json
+{
+  "status": "completed",
+  "execution_id": "...",
+  "folder": "...",
+  "files": ["learning_content.json", "explanations.md", "architecture.mmd",
+            "illustration_prompts.md", "architecture.svg", "index.html",
+            "infographic.png", "infographic.pdf", "build_manifest.json"],
+  "rendered": {"architecture_svg": true, "infographic_png": true, "infographic_pdf": true},
+  "warnings": [],
+  "missing_artifacts": [],
+  "dependency_hints": [],
+  "rendering_mode": "full",
+  "image_generation_mode": "skipped",
+  "image_generation_reason": "no_api_key"
+}
+```
+
+**Success response (HTTP 200) — partial image failure:**
+```json
+{
+  "status": "completed",
+  "execution_id": "...",
+  "folder": "...",
+  "files": ["...", "illustration_1.jpg", "build_manifest.json"],
+  "rendered": {"architecture_svg": true, "infographic_png": true, "infographic_pdf": true},
+  "warnings": [],
+  "missing_artifacts": [],
+  "dependency_hints": [],
+  "rendering_mode": "full",
+  "image_generation_mode": "partial"
+}
+```
+
+### Phase 1 response field reference
+
+| Field | When present | Values |
+|---|---|---|
+| `image_generation_mode` | When `image_provider` is `"gemini"` or `"manual"` (even if the system skipped or failed). **Absent** when `image_provider` is `"none"` or omitted — full backward compatibility. | `"gemini"`, `"manual"`, `"skipped"`, `"partial"`, `"failed"` |
+| `image_generation_reason` | Only when `image_generation_mode` is `"skipped"` due to a non-request-level cause | `"no_api_key"`, `"api_billing_required"`, `"dependency_missing"` |
+| `files` additions | When images were generated or accepted | Illustration filenames (`illustration_1.jpg`, `illustration_2.jpg`, ...) appended to the existing `files` list |
+
+### Image generation mode semantics
+
+| Mode | Meaning |
+|---|---|
+| `"gemini"` | Gemini API was used and all images succeeded |
+| `"manual"` | Manual images were supplied and all were accepted |
+| `"skipped"` | No API calls were made — key absent, billing error, dependency missing, or no provider requested |
+| `"partial"` | Loop ran; at least one image succeeded and at least one failed |
+| `"failed"` | Loop ran but every image call failed (generic errors; no `image_generation_reason` field) |
+
+### `build_manifest.json` additions (Phase 1)
+
+When image generation was requested, `build_manifest.json` gains an `image_generation` key:
+
+```json
+{
+  "execution_id": "...",
+  "topic": "...",
+  "timestamp": "...",
+  "rendering_mode": "full",
+  "image_generation": {
+    "mode": "gemini",
+    "model": "gemini-nano-banana-3",
+    "images": [
+      {
+        "index": 1,
+        "prompt": "A detailed illustration of...",
+        "filename": "illustration_1.jpg",
+        "status": "ok",
+        "reason": null,
+        "size_bytes": 45678
+      },
+      {
+        "index": 2,
+        "prompt": "...",
+        "filename": null,
+        "status": "failed",
+        "reason": "GeminiTimeoutError: request exceeded 90-second timeout",
+        "size_bytes": null
+      }
+    ]
+  }
+}
+```
+
+This key is omitted when `image_provider` is `"none"` or absent.
+
+### `image_generation_metadata.json` (Phase 1)
+
+Written to the build output folder whenever image generation was attempted (even if all images failed). Contains the same content as `build_manifest.json["image_generation"]` plus a `timestamp` field. Always present when any image generation was attempted.
+
+**Success response (HTTP 200) — clean run, no image provider (unchanged from Phase 0):**
 ```json
 {
   "status": "completed",
@@ -512,7 +650,21 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8765/health" -Method Get
 }
 ```
 
-**Error response (HTTP 400):**
+**Error response (HTTP 400) — image provider validation failure:**
+```json
+{
+  "status": "error",
+  "error": "Validation failed",
+  "details": [
+    {
+      "field": "manual_images[0]",
+      "issue": "must be a valid base64-encoded string"
+    }
+  ]
+}
+```
+
+**Error response (HTTP 400) — other validation failure:**
 ```json
 {
   "status": "error",
