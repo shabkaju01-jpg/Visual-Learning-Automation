@@ -186,6 +186,39 @@ def validate_request(p):
             if _bad_str(item):
                 errors.append({"field": f"content.illustration_prompts[{i}]", "issue": "must be a non-empty string"})
 
+    # image_provider (optional)
+    import base64 as _b64
+    image_provider = p.get("image_provider")
+    if image_provider is not None:
+        if image_provider not in ("gemini", "manual", "none"):
+            errors.append({"field": "image_provider",
+                            "issue": "must be 'gemini', 'manual', or 'none'"})
+        if image_provider == "manual":
+            mi = p.get("manual_images")
+            if mi is None:
+                errors.append({"field": "manual_images",
+                                "issue": "required when image_provider is 'manual'"})
+            elif not isinstance(mi, list):
+                errors.append({"field": "manual_images", "issue": "must be a list"})
+            elif len(mi) == 0:
+                errors.append({"field": "manual_images",
+                                "issue": "must contain at least one image"})
+            elif len(mi) > 20:
+                errors.append({"field": "manual_images",
+                                "issue": "must not exceed 20 images"})
+            else:
+                for idx, item in enumerate(mi):
+                    if not isinstance(item, str) or not item.strip():
+                        errors.append({"field": f"manual_images[{idx}]",
+                                        "issue": "must be a non-empty base64 string"})
+                    else:
+                        # Validate base64 syntax (not image content — that is ImageValidationService's job)
+                        try:
+                            _b64.b64decode(item, validate=True)
+                        except Exception:
+                            errors.append({"field": f"manual_images[{idx}]",
+                                            "issue": "must be a valid base64-encoded string"})
+
     return errors
 
 
@@ -193,7 +226,35 @@ def validate_request(p):
 # HTML generation
 # ---------------------------------------------------------------------------
 
-def make_html(p, folder):
+def _render_illustration(i, prompt, folder, image_filenames):
+    """Return an <article> for one illustration prompt.
+
+    If no matching filename is found in image_filenames (e.g., that image
+    failed), the text-prompt card fallback is used. This is correct and
+    expected behaviour for partially-failed runs — it is not an error.
+    """
+    fname = None
+    if image_filenames:
+        for name in image_filenames:
+            if name == f"illustration_{i}.jpg" or name == f"illustration_{i}.png":
+                fname = name
+                break
+    if fname and (folder / fname).exists():
+        return (
+            '<article>'
+            f'<figure><img src="{e(fname)}" alt="{e(prompt)}" '
+            'style="max-width:100%;border-radius:6px;" loading="lazy">'
+            f'<figcaption style="font-size:10px;color:#475569">{e(prompt)}</figcaption>'
+            '</figure></article>'
+        )
+    # fallback: existing text card (also used when image_filenames is None or empty)
+    return (
+        '<article><h3>Image prompt ' + str(i) + '</h3>'
+        '<p>' + e(prompt) + '</p></article>'
+    )
+
+
+def make_html(p, folder, image_filenames=None):
     c = p["content"]
     cards = "".join(
         '<article><h3>' + e(x.get("title")) + '</h3><p>' + e(x.get("explanation")) +
@@ -208,7 +269,7 @@ def make_html(p, folder):
     takes = "".join("<li>" + e(x) + "</li>" for x in c["takeaways"])
     qs = "".join("<li>" + e(x) + "</li>" for x in c["interview_questions"])
     imgs = "".join(
-        '<article><h3>Image prompt ' + str(i + 1) + '</h3><p>' + e(x) + '</p></article>'
+        _render_illustration(i + 1, x, folder, image_filenames)
         for i, x in enumerate(c["illustration_prompts"])
     )
     diagram = (
@@ -349,8 +410,32 @@ def build(p):
     if r["rendered"].get("architecture_svg"):
         r["files"].append("architecture.svg")
 
+    # --- Image generation (Phase 1) ---
+    image_result = None
+    if p.get("image_provider") not in (None, "none"):
+        try:
+            from image_generation import ImageGenerationService
+            svc = ImageGenerationService()
+            image_result = svc.run(p, folder)
+            if image_result.get("image_generation_mode"):
+                r["image_generation_mode"] = image_result["image_generation_mode"]
+            if image_result.get("image_generation_reason"):
+                r["image_generation_reason"] = image_result["image_generation_reason"]
+            r["files"].extend(image_result.get("image_filenames", []))
+            # NOTE: manifest["image_generation"] is added below,
+            # after the manifest dict is constructed (see manifest construction site).
+        except Exception as _img_exc:
+            import logging as _logging
+            _logging.getLogger(__name__).warning(
+                "Image generation raised an unhandled exception: %s", _img_exc
+            )
+            r["warnings"].append(f"Image generation failed unexpectedly: {_img_exc}")
+
     # --- index.html ---
-    (folder / "index.html").write_text(make_html(p, folder), encoding="utf-8")
+    (folder / "index.html").write_text(
+        make_html(p, folder, image_result.get("image_filenames") if image_result else None),
+        encoding="utf-8"
+    )
     if "index.html" not in r["files"]:
         r["files"].append("index.html")
 
@@ -466,6 +551,9 @@ def build(p):
         ],
     }
     manifest_path = folder / "build_manifest.json"
+    # Phase 1: add image_generation key to manifest if image generation ran
+    if image_result and image_result.get("manifest_data"):
+        manifest["image_generation"] = image_result["manifest_data"]
     # Write the manifest, then converge the self-referencing size entry so the
     # recorded size of build_manifest.json matches the bytes actually on disk.
     for _ in range(3):
