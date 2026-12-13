@@ -3,7 +3,7 @@
 **Project:** Visual Learning Automation Studio (VLAS)
 **Phase:** 1 — Gemini Image Generation
 **Date:** 2025-07
-**Revision:** 3 — addresses design review findings N-01 through N-05 (Revision 2 review)
+**Revision:** 5 — addresses ChatGPT review findings F-01, F-06, F-07, F-08, F-09 (Revision 4 review)
 
 Phase 1 is DONE when every criterion below is met. Each criterion is independently verifiable.
 
@@ -200,7 +200,7 @@ Phase 1 is DONE when every criterion below is met. Each criterion is independent
 
 **Expected results:**
 1. Application logs contain a WARNING-level message mentioning `8K` and that `image_size` has been reset to `4K`.
-2. The mock provider receives a `response_format` dict with `"image_size": "4K"` (not `"8K"`).
+2. The mock provider receives a `response_format` dict with `"image_size": "4K"` (not `"8K"`). The `response_format` parameter is part of the `client.interactions.create()` Interactions API call — this is the correct parameter name for image configuration.
 
 ---
 
@@ -237,6 +237,131 @@ Phase 1 is DONE when every criterion below is met. Each criterion is independent
 **Expected result:** `GeminiImageProvider.generate` raises `GeminiAPIError`, **not** `GeminiBillingError`. A billing error requires both billing-related language in the message and an HTTP status of 401, 403, or 429.
 
 ---
+
+## AC-19 — SDK uses `response_format` (Interactions API) not `response_modalities` (legacy path)
+
+**Precondition:** Unit test environment. `google-genai` mocked.
+
+**Test action:** Construct a `GeminiImageProvider` with a fake config and mock SDK. Call `generate("test prompt", 1)`. Inspect the keyword arguments passed to the mock `client.interactions.create()`.
+
+**Expected results:**
+1. The mock is called with a `response_format` kwarg that is a dict with `"type": "image"`.
+2. The mock is called with a `response_format` kwarg that includes `"mime_type"`, `"aspect_ratio"`, and `"image_size"` keys.
+3. No `response_modalities` kwarg is passed to `client.interactions.create()`.
+4. The call is on `self._client.interactions.create`, not `self._client.models.generate_content`.
+
+**Rationale:** `response_format={"type":"image",...}` is the correct parameter for `client.interactions.create()` (Interactions API, confirmed from official docs 2025-07-15). `response_modalities=["IMAGE"]` applies only to the legacy `generate_content` path and must NOT be used with the Interactions API.
+
+---
+
+## AC-20 — API key never appears in exception messages, logs, or manifest
+
+**Precondition:** Unit test environment. `google-genai` mocked.
+
+**Test action:**
+1. Construct a `GeminiImageProvider` with a known fake API key (e.g., `"FAKE_KEY_1234567890"`).
+2. Configure the mock SDK to raise an exception whose `str()` contains the API key string.
+3. Call `generate("test prompt", 1)`.
+4. Capture all log output and the raised exception.
+
+**Expected results:**
+1. The raised domain exception's `str()`, `args`, and `message` (if present) do NOT contain the string `"FAKE_KEY_1234567890"`.
+2. No log message at any level contains the string `"FAKE_KEY_1234567890"`.
+3. After running a full failed generation and recording results, no entry in `image_generation_metadata.json` contains the key string.
+
+---
+
+## AC-21 — `ImageValidationService` rejects corrupt-but-valid-header PNG
+
+**Precondition:** Pillow is installed (or pure-Python fallback with IEND check is active).
+
+**Test action:** Construct a byte sequence that starts with valid PNG magic bytes (`\x89PNG`), is ≥ 4096 bytes, has a valid IHDR with dimensions ≥ 128×128, but has a truncated/corrupt IDAT chunk (and no IEND marker). Pass to `ImageValidationService.validate()`.
+
+**Expected results:**
+1. `ImageValidationError` is raised.
+2. The error message contains "truncated" or "corrupt" or "IEND" (describing the structural defect).
+3. The image is NOT accepted as valid.
+
+---
+
+## AC-22 — `ImageValidationService` rejects corrupt-but-valid-header JPEG
+
+**Precondition:** Pillow is installed (or pure-Python fallback with EOI check is active).
+
+**Test action:** Construct a byte sequence that starts with valid JPEG magic bytes (`\xff\xd8\xff`), is ≥ 4096 bytes, has a valid SOF marker with dimensions ≥ 128×128, but is truncated before the JPEG End of Image marker (`\xff\xd9`). Pass to `ImageValidationService.validate()`.
+
+**Expected results:**
+1. `ImageValidationError` is raised.
+2. The error message contains "truncated" or "corrupt" or "EOI" (describing the structural defect).
+3. The image is NOT accepted as valid.
+
+---
+
+## AC-23 — Budget exceeded before first image: all prompts appear in results
+
+**Precondition:** Unit test environment. Mock service configuration with `total_timeout_secs=0` (or elapsed time already exceeds budget on first iteration).
+
+**Test action:** Call `ImageGenerationService.run()` with `image_provider="gemini"`, API key set, and 3 prompts. Configure mock so that budget is exceeded before the first image attempt.
+
+**Expected results:**
+1. All 3 prompt entries appear in the results with `status: "failed"` and `reason: "generation_budget_exceeded"`.
+2. Zero images are present in the returned `image_filenames` list.
+3. A WARNING-level log is emitted stating `"after 0 image(s)"`.
+4. No prompt is silently dropped from the results.
+
+---
+
+## AC-24 — Budget exceeded mid-sequence: remaining prompts recorded correctly
+
+**Precondition:** Unit test environment. Mock provider succeeds for prompt 1, then budget is exceeded before prompt 2.
+
+**Test action:** Call `ImageGenerationService.run()` with 3 prompts. First image succeeds, then remaining budget = 0.
+
+**Expected results:**
+1. Prompt 1 result: `status: "ok"`.
+2. Prompts 2 and 3 results: `status: "failed"`, `reason: "generation_budget_exceeded"`.
+3. `image_generation_mode` in result is `"partial"`.
+4. WARNING-level log emitted stating `"after 1 image(s)"`.
+
+---
+
+## AC-25 — Per-request timeout respects remaining budget formula
+
+**Precondition:** Unit test environment. Mock provider succeeds.
+
+**Test action:** Configure `total_timeout_secs=120`, `request_timeout_secs=90`. Run with 3 prompts. After 1 prompt succeeds (60s elapsed), verify the timeout passed to the second provider call.
+
+**Expected results:**
+1. `remaining_budget = 120 - 60 = 60s`, `remaining_prompts = 2`.
+2. Per-request timeout for prompt 2 = `min(90, 60/2) = min(90, 30) = 30s`.
+3. The timeout value passed to the provider call reflects the formula result.
+
+---
+
+## AC-26 — Integration tests require live builder before PR merge
+
+**Precondition:** `local_builder.py` is running on port 8765.
+
+**Test action:** `python -m pytest tests/phase1/test_pipeline_integration.py -v` with the builder running.
+
+**Expected results:**
+1. Zero skipped tests (all 10 previously-skipped tests now run).
+2. Zero failures.
+3. Zero errors.
+
+This criterion must be met before creating the PR. It is currently blocked by the missing live-builder environment. See tasks.md Step 25 for the integration-test pre-PR step.
+
+---
+
+## Review Response Notes (Revision 5)
+
+| Finding | Action taken in this document |
+|---|---|
+| **F-01** — SDK interface | AC-19 added: verifies `response_format` (Interactions API path) is used, not `response_modalities` (legacy path). The finding's recommendation is clarified by official docs. |
+| **F-06** — Integration testing plan | AC-26 added: requires live builder, zero skips, zero failures before PR. |
+| **F-07** — Image validation (corrupt images) | AC-21 and AC-22 added: corrupt PNG (no IEND) and corrupt JPEG (no EOI) must be rejected. |
+| **F-08** — Environment safety | AC-20 added: API key must not appear in exceptions, logs, or manifest after a failed generation. |
+| **F-09** — Timeout architecture | AC-23, AC-24, AC-25 added: budget-exceeded-before-first, budget-exceeded-mid, per-image timeout formula. |
 
 ## Review Response Notes (Revision 3)
 

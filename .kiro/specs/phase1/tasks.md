@@ -4,7 +4,7 @@
 **Phase:** 1 — Gemini Image Generation
 **Covers:** Waves 3–5 (Implementation, Integration, Testing)
 **Date:** 2025-07
-**Revision:** 4 — addresses design review findings F-01 through F-05 (Revision 3 review)
+**Revision:** 5 — addresses ChatGPT review findings F-04, F-06, F-07 (Revision 4 review)
 
 ---
 
@@ -122,8 +122,9 @@ Create the file. Implement `GeminiImageProvider` with:
 - Constructor:
   - **No `google.genai` import at module level.** The import must be inside `__init__` only. Any module-level import breaks the lazy protection.
   - Lazy `from google import genai` import; raises `GeminiDependencyError` on `ImportError`.
-  - Constructs client with `genai.Client(api_key=config.api_key)`. Includes `TypeError` fallback as specified in the design. The fallback uses a **plain assignment** `os.environ["GEMINI_API_KEY"] = config.api_key` (not `setdefault`). This permanently mutates `os.environ` for the process lifetime — this is intentional. See the design for test isolation requirements.
-  - If secondary construction fails, wraps exception in `GeminiDependencyError`.
+  - Constructs client with `genai.Client(api_key=config.api_key)`. The `api_key` kwarg is confirmed to work in `google-genai>=3.9` (SDK README, verified 2025-07-15). **No `TypeError` fallback and no `os.environ` mutation.** (Finding F-04 and F-08.)
+  - Sanitises any SDK exception message with `_redact_key(str(exc), config.api_key)` before wrapping in `GeminiDependencyError`. Never includes the raw API key in any exception message. (Finding F-08.)
+  - If client construction fails, wraps exception in `GeminiDependencyError` with a sanitised message.
 
 - `generate`:
   - Calls `self._client.interactions.create(...)`.
@@ -170,11 +171,22 @@ Deliverable: `image_generation/providers/gemini.py`
 
 **Step 8 — `image_generation/validation.py`**
 
-Create the file. Implement `ImageValidationService` with a single class method `validate(cls, data: bytes) -> None`. Implement the three checks (magic bytes, minimum size, minimum dimensions).
+Create the file. Implement `ImageValidationService` with a single class method `validate(cls, data: bytes) -> None`.
 
-Dimension parsing **must not use `imghdr`** — that module was removed in Python 3.13. Use pure-Python JPEG SOF marker scanning (markers `0xFFC0` and `0xFFC2`) and PNG IHDR byte parsing (bytes 16–23). Dimension extraction failure (malformed header) is treated as a warning, not an error.
+Checks (in order):
+1. Empty/too-small pre-filter: reject `len(data) == 0` or `len(data) < 1024`.
+2. Magic bytes check: JPEG (`\xff\xd8\xff`) or PNG (`\x89PNG`). Reject anything else.
+3. Minimum size: reject `len(data) < 4096`.
+4. Full decode attempt (finding F-07):
+   - **If Pillow is available** (`importlib.util.find_spec('PIL')` is not None): `Image.open(BytesIO(data)).verify()` then re-open for dimensions. `verify()` catches truncated IDAT, corrupt JPEG, etc.
+   - **If Pillow is NOT available** (pure-Python fallback): For PNG, scan for IEND chunk marker; for JPEG, verify last 2 bytes are `\xff\xd9` (EOI). Raise `ImageValidationError` on truncation detected.
+5. Dimension check: width and height ≥ 128.
 
-Imports: `logging`, `image_generation.exceptions`.
+Dimension parsing **must not use `imghdr`** — that module was removed in Python 3.13. Use pure-Python JPEG SOF marker scanning (markers `0xFFC0` and `0xFFC2`) and PNG IHDR byte parsing (bytes 16–23). When Pillow is available, use the re-opened image's `.size` for dimensions.
+
+Dimension extraction failure (malformed header) in the pure-Python path is treated as a warning, not an error. When Pillow is available, `verify()` will catch malformed headers before the dimension step.
+
+Imports: `logging`, `importlib.util`, `io.BytesIO`, `image_generation.exceptions`.
 
 Deliverable: `image_generation/validation.py`
 
@@ -499,16 +511,58 @@ Deliverable: passing test output (evidence in test_execution_report.md, Wave 6)
 
 ## Dependency
 
-Add `google-genai` to `requirements.txt` (or create it if absent) as an optional dependency with a comment:
+Add `google-genai` to `requirements.txt` (or create it if absent) as an optional dependency with the pinned version constraint (finding F-04):
 
 ```
 # Optional: required for Gemini image generation (image_provider=gemini)
-google-genai>=1.0.0
+# Version 3.9.0 is the latest stable as of 2025-07-15 (source: pypi.org/pypi/google-genai/json)
+google-genai>=3.9,<4
 ```
 
 It must NOT be listed as a hard dependency that breaks the install when absent; the package is imported lazily. The `google-cloud-core` and `google-api-core` packages must NOT be added — exception mapping in `gemini.py` uses status codes and message strings, not `google.api_core` class instances.
 
+**Install command for development:**
+```bash
+pip install "google-genai>=3.9,<4"
+```
+
 ---
+
+**Step 25 — Run integration tests with live builder before creating PR** *(finding F-06)*
+
+Before creating the PR, the builder must be running on port 8765 and the full integration test suite must pass with zero skips:
+
+```bash
+# 1. Start the builder
+python local_builder.py &
+
+# 2. Wait for the builder to be ready
+python -c "import urllib.request, time; [time.sleep(1) or urllib.request.urlopen('http://localhost:8765/health') for _ in range(10)]"
+
+# 3. Run all Phase 1 tests including integration tests
+python -m pytest tests/phase1/ -v
+
+# 4. Verify: zero skips, zero failures, zero errors
+```
+
+**Expected:** All tests in `tests/phase1/` pass, including the previously-skipped:
+- `tests/phase1/test_pipeline_integration.py` — HTTP integration (10 tests)
+- `tests/phase1/test_regression_phase1.py` — Phase 0 contract regression (12 tests)
+
+This step must be documented in the PR description with the unedited test output as evidence.
+
+Deliverable: passing test output with zero skips (evidence in PR description)
+
+---
+
+## Review Response Notes (Revision 5)
+
+| Finding | Action taken in this document |
+|---|---|
+| **F-04 (HIGH)** — SDK version constraint | Dependency section updated: `google-genai>=3.9,<4` with rationale, install command. Step 7 updated: `TypeError` fallback and `os.environ` mutation removed; direct `genai.Client(api_key=...)` with sanitised error wrapping. |
+| **F-06 (MEDIUM)** — Integration testing plan | Step 25 added: run integration tests with live builder on port 8765 before creating PR; zero skips required. |
+| **F-07 (MEDIUM)** — Image validation | Step 8 updated: Pillow-based full decode (`verify()`) when available; pure-Python truncation detection (IEND/EOI checks) when not; rejects corrupt-but-valid-header images. |
+| **F-08 (MEDIUM)** — Environment safety | Step 7 updated: `_redact_key()` sanitisation before any exception wrapping; API key never in exception messages or logs. |
 
 ## Review Response Notes (Revision 4)
 

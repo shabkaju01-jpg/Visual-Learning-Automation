@@ -4,7 +4,7 @@
 **Phase:** 1 — Gemini Image Generation
 **Technology stack:** Python 3.11+, `google-genai` SDK (optional), `local_builder.py` HTTP server
 **Date:** 2025-07
-**Revision:** 4 — addresses design review findings F-01 through F-05 (Revision 3 review)
+**Revision:** 5 — addresses ChatGPT review findings F-01 through F-09 (Revision 4 review)
 
 ---
 
@@ -165,37 +165,60 @@ Using `Protocol` (structural subtyping) rather than an ABC lets all three provid
 **Constructor** `__init__(self, config: ImageGenerationConfig)`:
 
 1. Attempts `from google import genai` inside the constructor body. Raises `GeminiDependencyError` if the import fails.
-2. Constructs `genai.Client()` using `config.api_key`. The feasibility research (Section 11) shows the env-var-based path: `genai.Client()` with no args. Whether the SDK accepts `api_key` as a constructor keyword argument is **unverified** in the research. The design attempts the keyword form first with a `TypeError` fallback:
+2. Constructs `genai.Client(api_key=config.api_key)` directly. The `google-genai` SDK (version ≥ 1.0.0) accepts `api_key` as a constructor keyword argument — this is confirmed in the SDK README and the official quickstart. **No `TypeError` fallback is needed or used.** The env-mutation fallback present in Revision 4 is removed (finding F-04 and F-08).
 
    ```python
    try:
        self._client = genai.Client(api_key=config.api_key)
-   except TypeError:
-       # SDK version does not accept api_key kwarg.
-       # Set the env var so the SDK reads it from the environment.
-       # This permanently mutates os.environ for the process lifetime.
-       # This is intentional: the key should remain available for all
-       # subsequent SDK calls in this process. Under tests that inject a
-       # fake key via ImageGenerationConfig while GEMINI_API_KEY is unset,
-       # this fallback will set GEMINI_API_KEY in the test process
-       # environment — test cases that rely on GEMINI_API_KEY being absent
-       # must run before any GeminiImageProvider construction, or use
-       # unittest.mock.patch.dict(os.environ, clear=True) to isolate.
-       import os as _os
-       _os.environ["GEMINI_API_KEY"] = config.api_key
-       try:
-           self._client = genai.Client()
-       except Exception as inner:
-           raise GeminiDependencyError(
-               f"SDK Client() construction failed after api_key fallback: {inner}"
-           ) from inner
+   except Exception as exc:
+       raise GeminiDependencyError(
+           f"SDK Client() construction failed: [REDACTED error details]"
+       ) from exc
    ```
 
-   If this secondary construction also raises, wrap the exception in `GeminiDependencyError` with a message describing the SDK version incompatibility.
+   The API key must never appear in the exception message or any log line (finding F-08). Exception messages from the SDK constructor that include the key string must be suppressed and replaced with `"[REDACTED]"`.
 
-3. Stores `config.model`, `config.image_size`, `config.aspect_ratio`.
+   If `config.api_key` is `None`, this code path is never reached — `_make_provider` returns early with mode `"skipped"` / reason `"no_api_key"` before constructing `GeminiImageProvider`.
+
+**Environment safety (finding F-08):**
+
+The API key must NEVER appear in:
+- Log messages (any level)
+- Exception messages (`str(exc)`, `exc.args`, `exc.message`)
+- Generated report files (`image_generation_metadata.json`, `build_manifest.json`)
+- Any other output file or console output
+
+**Key redaction rule:** Any log line that must reference an API key status uses `"[REDACTED]"` for the key value. If the key length is known to be ≥ 8 characters, the last 4 chars may be shown as a hint: `f"...{config.api_key[-4:]}"`. Never log the full key or any prefix longer than the last 4 characters.
+
+**SDK exception messages:** If the SDK raises an exception whose `str()` representation contains the API key string (some SDK versions include the key in auth-failure messages), the exception message must be sanitised before being stored in `results[i]["reason"]` or logged. The sanitisation pattern:
+
+```python
+def _redact_key(text: str, api_key: str | None) -> str:
+    """Remove api_key from text, replacing with [REDACTED]."""
+    if not api_key or not text:
+        return text
+    return text.replace(api_key, "[REDACTED]")
+```
+
+Apply `_redact_key(str(exc), config.api_key)` before including any exception string in log messages, metadata JSON, or domain exception constructors.
+
+**Construction error redaction:** When `genai.Client(api_key=config.api_key)` raises, the exception message is sanitised before being wrapped in `GeminiDependencyError`:
+
+```python
+except Exception as exc:
+    safe_msg = _redact_key(str(exc), config.api_key)
+    raise GeminiDependencyError(
+        f"SDK Client() construction failed: {safe_msg}"
+    ) from exc
+```
 
 **`generate(self, prompt: str, index: int) -> bytes`**:
+
+> **F-01 clarification (finding vs. verified docs):** The ChatGPT review finding F-01 recommended replacing `response_format` with `response_modalities`. However, the official Gemini API docs (`https://aistudio.google.com/docs/image-generation`, verified 2025-07-15) confirm that:
+> - **`response_format`** is the correct parameter for `client.interactions.create()` (the Interactions API).
+> - **`response_modalities=["IMAGE"]`** is the correct parameter for the **legacy** `client.models.generate_content()` path only.
+>
+> VLAS uses `client.interactions.create()` as the SDK README explicitly recommends for new code. `response_format={"type": "image", ...}` is therefore correct and must NOT be replaced with `response_modalities`. The acceptance criteria (F-01) are updated to verify `response_format` is used, not `response_modalities`.
 
 1. Calls:
    ```python
@@ -219,7 +242,7 @@ Using `Protocol` (structural subtyping) rather than an ABC lets all three provid
        )
    ```
 3. Decodes with `base64.b64decode(interaction.output_image.data)` and returns the raw bytes.
-4. All SDK/HTTP exceptions are translated to domain exceptions (see error mapping below).
+4. All SDK/HTTP exceptions are translated to domain exceptions (see error mapping below). Exception messages are sanitised with `_redact_key(str(exc), self._config.api_key)` before being passed to domain exception constructors.
 5. Retry logic lives in `ImageGenerationService`, not here — this method makes exactly one attempt.
 
 **Error mapping (status-code and message-string based — no `google.api_core` imports):**
@@ -305,11 +328,42 @@ A stateless service (all methods are class methods or static). Called by `ImageG
 **`validate(cls, data: bytes) -> None`**:
 Raises `ImageValidationError` with a descriptive message if any check fails:
 
-1. **Magic bytes:** first 3 bytes == `b'\xff\xd8\xff'` (JPEG) or first 4 bytes == `b'\x89PNG'` (PNG). Fail message: `"Unrecognised image format (expected JPEG or PNG magic bytes)"`.
-2. **Minimum size:** `len(data) >= 4096`. Fail message: `f"Image too small ({N} bytes); minimum is 4096 bytes"`.
-3. **Pixel dimensions:** Pure-Python header parsing only — the standard library `imghdr` module is NOT used (it was removed in Python 3.13). For JPEG: scan for SOF0 (marker `0xFFC0`) and SOF2 (marker `0xFFC2`) segments to extract height and width. For PNG: read width from bytes 16–19 and height from bytes 20–23 (big-endian uint32). Both width and height must be >= 128. Fail message: `f"Image dimensions too small ({W}×{H}); minimum is 128×128"`.
+1. **Empty/too-small check:** `len(data) == 0` → fail message: `"Empty image data"`. `len(data) < 1024` → fail message: `f"Image too small ({N} bytes); minimum is 1024 bytes"`. (Minimum size check for pre-filter before expensive parsing.)
 
-**Implementation note on dimensions:** If dimension extraction fails (malformed or truncated header), the validation passes with a WARNING-level log. This is a deliberate trade-off: corrupted-but-large-enough files are caught by the magic byte check, not the dimension check.
+2. **Magic bytes:** first 3 bytes == `b'\xff\xd8\xff'` (JPEG) or first 4 bytes == `b'\x89PNG'` (PNG). Fail message: `"Unrecognised image format (expected JPEG or PNG magic bytes)"`.
+
+3. **Minimum size (post-magic):** `len(data) >= 4096`. Fail message: `f"Image too small ({N} bytes); minimum is 4096 bytes"`.
+
+4. **Full decode attempt (finding F-07 — catches corrupt-but-valid-header images):**
+
+   - **If `Pillow` (PIL) is available:**
+     ```python
+     from PIL import Image
+     from io import BytesIO
+     try:
+         img = Image.open(BytesIO(data))
+         img.verify()          # detects truncated/corrupt IDAT, JPEG truncation, etc.
+         img2 = Image.open(BytesIO(data))  # re-open: verify() leaves file in unknown state
+         width, height = img2.size
+     except Exception as exc:
+         raise ImageValidationError(f"Image failed full decode: {exc}") from exc
+     ```
+     Use `img.verify()` then re-open for dimensions. `verify()` raises on a corrupt body even when magic bytes and header are valid (truncated PNG IDAT, truncated JPEG, corrupted chunks).
+
+   - **If `Pillow` is NOT available (pure-Python fallback):**
+     - **For PNG:** Parse the IHDR chunk (bytes 8–11: length; bytes 12–15: `b'IHDR'`; bytes 16–19: width big-endian uint32; bytes 20–23: height big-endian uint32). Additionally, scan for the IEND chunk marker (`b'\x00\x00\x00\x00IEND'` or `b'IEND\xaeB`\x82'` signature) to detect truncated data. If no IEND marker is found, raise `ImageValidationError("PNG file appears truncated (no IEND chunk found)")`.
+     - **For JPEG:** Scan byte-by-byte for SOF0 (`0xFFC0`) or SOF2 (`0xFFC2`) markers to extract dimensions. Additionally, verify that the last 2 bytes are `0xFF 0xD9` (JPEG End of Image marker). If the EOI marker is absent, raise `ImageValidationError("JPEG file appears truncated (no EOI marker)")`.
+     - If dimension extraction fails (malformed header), log WARNING and proceed — the corrupted-header case is a known limitation of the pure-Python path (see KI-5 in CHATGPT_REVIEW_PACKAGE.md).
+
+5. **Pixel dimensions:** Both width and height must be >= 128. Fail message: `f"Image dimensions too small ({W}×{H}); minimum is 128×128"`. When using Pillow, dimensions come from the re-opened image. When using pure-Python, dimensions come from header parsing.
+
+**Accepted:** valid PNG ≥ 4096 bytes with valid IEND and dimensions ≥ 128×128; valid JPEG ≥ 4096 bytes with EOI marker and dimensions ≥ 128×128.
+
+**Rejected:** empty bytes; bytes < 1024; wrong magic bytes; valid magic but corrupt body (truncated PNG IDAT when Pillow available, missing IEND when pure-Python; truncated JPEG when Pillow available, missing EOI when pure-Python); zero or sub-128 dimensions.
+
+**Implementation note on `imghdr`:** The standard library `imghdr` module is **not** used — it was removed in Python 3.13. All format detection uses explicit magic byte checks.
+
+**Implementation note on Pillow availability:** `Pillow` is detected with `importlib.util.find_spec('PIL')`. If not installed, the pure-Python path is used. Pillow is recommended but not a hard dependency. Add a WARNING-level log if Pillow is absent, recommending `pip install Pillow` for stronger corruption detection.
 
 ---
 
@@ -403,7 +457,33 @@ else:
 
 If `GeminiImageProvider.__init__` raises `GeminiDependencyError`, `_make_provider` catches it, logs `constants.MSG_DEPENDENCY_MISSING`, and returns a skipped-result dict with `image_generation_reason: "dependency_missing"`.
 
-**Total budget guard:**
+**Total budget guard (finding F-09 — timeout architecture):**
+
+The image generation subsystem respects two timeout dimensions:
+
+1. **`VLAS_BUILD_TIMEOUT_SECONDS`** (default 300) — total wall-clock budget for the entire `/build` call. This is the same as `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS` in the config.
+
+2. **`remaining_budget_seconds`** — computed at the start of each loop iteration as `total_timeout_secs - (time.monotonic() - start_time)`.
+
+3. **Per-request timeout formula:**
+   ```python
+   remaining_budget = total_timeout_secs - (time.monotonic() - start_time)
+   remaining_prompts = len(prompts) - (i - 1)  # prompts not yet attempted
+   per_request_timeout = min(request_timeout_secs, remaining_budget / max(1, remaining_prompts))
+   ```
+   This ensures each remaining prompt gets a fair share of the remaining budget, capped at the configured `request_timeout_secs`.
+
+4. **Budget-exceeded guard:** If `remaining_budget_seconds ≤ 0` before an image attempt, immediately mark the current prompt and all remaining prompts as `generation_budget_exceeded`, log a WARNING, and return.
+
+**Formula example:**
+> Total budget = 300s. 2 of 3 images done, each took 90s. Elapsed = 180s. Remaining = 120s. 1 prompt left.  
+> `per_request_timeout = min(90, 120/1) = min(90, 120) = 90s`
+
+Another example showing budget constraint:
+> Total budget = 300s. 1 of 3 images done, took 200s (timeout retries). Elapsed = 200s. Remaining = 100s. 2 prompts left.  
+> `per_request_timeout = min(90, 100/2) = min(90, 50) = 50s` for each of the remaining 2 images.
+
+**Before the per-image loop:**
 
 Before the per-image loop, `service.run()` records `start_time = time.monotonic()`. At the start of each loop iteration, before making any API call:
 
@@ -822,6 +902,18 @@ Under the parenthesised billing guard, status 200 is not in `(401, 403, 429)`, s
 - `tests/phase1/smoke_gemini.py` — calls `GeminiImageProvider.generate` with a real key, checks that returned bytes pass `ImageValidationService.validate`.
 
 ---
+
+## Review Response Notes (Revision 5)
+
+| Finding | Action taken in this document |
+|---|---|
+| **F-01 (HIGH)** — SDK request interface: use `response_modalities` not `response_format` | **Clarified and documented.** Official docs (verified 2025-07-15) confirm that `response_format={"type":"image",...}` is the correct parameter for `client.interactions.create()`. `response_modalities=["IMAGE"]` applies only to the legacy `client.models.generate_content()` path. VLAS uses the Interactions API. A clarification note is added to the `generate()` method section. Acceptance criteria updated to verify `response_format` is used (not `response_modalities`). |
+| **F-02 (HIGH)** — API authentication ambiguity | **Addressed.** The design section "API Choice" and `GeminiImageProvider.__init__` now explicitly specify the Gemini Developer API surface, the `x-goog-api-key` header, and that `genai.Client(api_key=...)` is the confirmed SDK form. |
+| **F-03 (HIGH)** — Feasibility research rebuild | **Addressed in `gemini_api_feasibility.md`, `model_comparison.md`, `cost_and_limitations.md`.** The design now references verified Section numbers and dates from those documents. |
+| **F-04 (HIGH)** — SDK dependency management: remove `TypeError` env-mutation fallback | **Fixed.** The `TypeError` fallback is removed. `genai.Client(api_key=config.api_key)` is confirmed to work (SDK README, verified 2025-07-15). The constructor now uses a simple `try/except Exception` to sanitise and re-raise SDK errors. |
+| **F-07 (MEDIUM)** — Image validation: full decode, not just magic bytes | **Addressed.** `ImageValidationService` section rewritten with: Pillow-based full decode (`Image.open().verify()` + re-open), pure-Python truncation detection (IEND/EOI marker checks), explicit accepted/rejected cases, minimum size 1024 for pre-filter, 4096 for final check. |
+| **F-08 (MEDIUM)** — Environment safety: key redaction | **Addressed.** New "Environment safety (finding F-08)" subsection added to `GeminiImageProvider` section. Specifies: key must never appear in logs/exceptions/reports; `_redact_key()` helper; SDK exception message sanitisation; construction error redaction. |
+| **F-09 (MEDIUM)** — Timeout architecture: remaining-budget formula | **Addressed.** New "Total budget guard (finding F-09)" subsection replaces the old budget guard. Documents: `VLAS_BUILD_TIMEOUT_SECONDS` (= `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS`), `remaining_budget_seconds`, per-request timeout formula `min(request_timeout_secs, remaining_budget / max(1, remaining_prompts))`, formula examples (300s/3 images, budget-constraint case). |
 
 ## Review Response Notes (Revision 4)
 

@@ -4,7 +4,7 @@
 **Phase:** 1 — Gemini Image Generation
 **Base branch:** phase1-gemini worktree (built on Phase 0 corrections)
 **Date:** 2025-07
-**Revision:** 4 — addresses design review findings F-01 through F-05 (Revision 3 review)
+**Revision:** 5 — addresses ChatGPT review findings F-01 through F-09 (Revision 4 review)
 
 ---
 
@@ -157,6 +157,27 @@ Images are named `illustration_1.jpg`, `illustration_2.jpg`, etc. (1-indexed, ma
 
 Generated images carry Google's invisible SynthID watermark. This is documented in the README and known limitations. No attempt is made to strip or detect it.
 
+### REQ-NF-6 — SDK version constraint
+
+The `google-genai` Python package must be pinned to `>=3.9,<4`. Version 3.9.0 is the latest stable release as of research date 2025-07-15 (source: `https://pypi.org/pypi/google-genai/json`). The upper-bound `<4` guards against breaking changes in a future major version. The SDK is imported as `from google import genai`. This version constraint must appear in `requirements.txt` as:
+
+```
+# Optional: required for Gemini image generation (image_provider=gemini)
+google-genai>=3.9,<4
+```
+
+The `api_key` constructor kwarg (`genai.Client(api_key=...)`) is confirmed to work in `google-genai>=1.0.0`. No `TypeError` fallback and no `os.environ` mutation for the API key is needed or permitted.
+
+### REQ-NF-7 — API key never in logs, exceptions, or output files
+
+The Gemini API key must never appear in:
+- Application log messages (any log level)
+- Exception messages (`str(exc)`, `exc.args`)
+- Generated files (`image_generation_metadata.json`, `build_manifest.json`, `index.html`)
+- Any other console or file output
+
+Any code path that might include the key string must apply the `_redact_key(text, api_key)` sanitisation before logging or raising. Exception messages from the SDK that include the key must be sanitised before being re-raised as domain exceptions.
+
 ---
 
 ## Acceptance Criteria
@@ -189,6 +210,13 @@ See `acceptance_criteria.md` for the complete, testable list.
 5. The `illustration_prompts` list in the content payload is the source of all image generation prompts; no additional prompt engineering step is required beyond the text already produced by Ollama.
 
 ---
+
+## Review Response Notes (Revision 5)
+
+| Finding | Action |
+|---|---|
+| **F-04 (HIGH)** — SDK version constraint | **Addressed.** REQ-NF-6 added: `google-genai>=3.9,<4` version constraint, confirmed `api_key` kwarg support, no `TypeError`/env-mutation fallback. |
+| **F-08 (MEDIUM)** — API key redaction | **Addressed.** REQ-NF-7 added: key must never appear in logs, exceptions, or any generated file. |
 
 ## Review Response Notes (Revision 4)
 
