@@ -41,20 +41,31 @@ class GeminiImageProvider:
     """Calls the Gemini API via the google-genai SDK to generate images."""
 
     def __init__(self, config: ImageGenerationConfig) -> None:
+        # Domain errors are raised outside the active except block: raising
+        # inside a handler makes Python attach the handled exception to the
+        # domain error's __context__ even when `from None` suppresses its
+        # display. Neither the ImportError nor the TypeError can carry the API
+        # key, but raising outside the handler keeps __context__ None on every
+        # domain error this class emits.
+        dependency_error = None
         try:
             from google import genai  # noqa: PLC0415 — intentionally deferred
-        except ImportError as exc:
-            raise GeminiDependencyError(
+        except ImportError:
+            dependency_error = GeminiDependencyError(
                 "google-genai package not installed — run: pip install google-genai"
-            ) from None
+            )
+        if dependency_error is not None:
+            raise dependency_error
 
         try:
             self._client = genai.Client(api_key=config.api_key)
-        except TypeError as exc:
-            raise GeminiDependencyError(
+        except TypeError:
+            dependency_error = GeminiDependencyError(
                 "google-genai SDK does not support api_key= constructor argument. "
-                "Install google-genai>=0.8"
-            ) from None
+                "Install google-genai>=1.0,<2"
+            )
+        if dependency_error is not None:
+            raise dependency_error
 
         self._config = config
         self._model = config.model
@@ -75,6 +86,7 @@ class GeminiImageProvider:
         timeout : float
             Per-request timeout in seconds. Passed to the SDK call.
         """
+        mapped_error = None
         try:
             interaction = self._client.interactions.create(
                 model=self._model,
@@ -88,7 +100,13 @@ class GeminiImageProvider:
                 timeout=timeout,
             )
         except Exception as exc:
-            self._map_exception(exc, self._config.api_key)
+            mapped_error = self._map_exception(exc, self._config.api_key)
+        if mapped_error is not None:
+            # Raised outside the except block, where no exception is being
+            # handled: Python assigns no implicit __context__, so the mapped
+            # domain error carries neither __cause__ nor __context__ pointing
+            # at the raw SDK exception.
+            raise mapped_error
 
         # Guard the response — model may return a text-only or refusal response
         if interaction.output_image is None or interaction.output_image.data is None:
@@ -100,21 +118,23 @@ class GeminiImageProvider:
         return base64.b64decode(interaction.output_image.data)
 
     @staticmethod
-    def _map_exception(exc: Exception, api_key: str | None = None) -> None:
-        """Map an SDK/HTTP exception to a domain exception and raise it.
+    def _map_exception(exc: Exception, api_key: str | None = None) -> Exception:
+        """Map an SDK/HTTP exception to a domain exception and return it.
 
-        Status code and message inspection only — no google.api_core imports.
-        Parentheses on the billing condition are REQUIRED for correct
-        operator precedence (see design.md for the full explanation).
+        The caller raises the returned exception outside the active except
+        block, so it carries no __cause__ and no __context__ reference to the
+        SDK exception. Status code and message inspection only — no
+        google.api_core imports. Parentheses on the billing condition are
+        REQUIRED for correct operator precedence (see design.md for the full
+        explanation).
 
-        The API key is redacted from the exception message before propagation.
-
-        Exception chains are suppressed with `from None`: the original SDK
-        exception may embed the raw API key in its args, and chaining it onto
-        the domain exception would expose the credential through `__cause__`,
-        `__context__`, and traceback logging. Classification information is
-        preserved in the domain exception's message and status code, so no
-        diagnostic value is lost by suppressing the chain.
+        The API key is redacted from the exception message before propagation,
+        and the original SDK exception is never chained onto the returned
+        domain exception: the SDK exception may embed the raw API key in its
+        args, so keeping it reachable through __cause__, __context__, or
+        traceback formatting would expose the credential. Classification
+        information is preserved in the domain exception's message and status
+        code, so no diagnostic value is lost by detaching the chain.
         """
         status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
         raw_message = str(exc)
@@ -127,8 +147,8 @@ class GeminiImageProvider:
 
         # Billing errors: billing-specific keyword AND matching HTTP status.
         # "permission" is intentionally NOT in _BILLING_KEYWORDS — it is auth
-        # language, not billing language. HTTP 403 "Permission denied" must
-        # raise GeminiAuthError (a revoked or invalid key), not GeminiBillingError.
+        # language, not billing language. HTTP 403 "Permission denied" must map
+        # to GeminiAuthError (a revoked or invalid key), not GeminiBillingError.
         #
         # Parentheses on the outer condition are REQUIRED:
         # Without them, Python's 'and'-before-'or' precedence would parse this as
@@ -138,27 +158,27 @@ class GeminiImageProvider:
         # "upgrade" regardless of HTTP status code.
         if (any(kw in message for kw in _BILLING_KEYWORDS)
                 and status in (401, 403, 429)):
-            raise GeminiBillingError(raw_message) from None
+            return GeminiBillingError(raw_message)
 
         # Auth errors: 401/403 without billing language
         if (status in (401, 403)
                 or "unauthenticated" in message
                 or "unauthorized" in message):
-            raise GeminiAuthError(raw_message) from None
+            return GeminiAuthError(raw_message)
 
         # Rate limit: 429 without billing language
         if status == 429:
-            raise GeminiRateLimitError(raw_message) from None
+            return GeminiRateLimitError(raw_message)
 
         # Timeout
         if (status == 408
                 or isinstance(exc, TimeoutError)
                 or "timeout" in message
                 or "deadline" in message):
-            raise GeminiTimeoutError(raw_message) from None
+            return GeminiTimeoutError(raw_message)
 
         # Fallback
-        raise GeminiAPIError(message=raw_message, status_code=status) from None
+        return GeminiAPIError(message=raw_message, status_code=status)
 
     @property
     def provider_name(self) -> str:

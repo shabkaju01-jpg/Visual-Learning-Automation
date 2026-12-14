@@ -65,20 +65,15 @@ def run_smoke_test():
     print(f"GEMINI_API_KEY : set (length={len(api_key)}; value not printed)")
     print("Sending real request to Gemini API...")
 
-    from image_generation.config import ImageGenerationConfig
+    from image_generation.config import get_config
     from image_generation.providers.gemini import GeminiImageProvider
     from image_generation.validation import ImageValidationService
     from image_generation.exceptions import ImageGenerationError
 
-    config = ImageGenerationConfig(
-        api_key=api_key,
-        model="gemini-nano-banana-3",
-        image_size="1K",
-        aspect_ratio="4:3",
-        max_retries=1,
-        request_timeout_secs=120,
-        total_timeout_secs=300,
-    )
+    # Use the production configuration path so the live verification exercises
+    # the configured model, size, ratio and timeouts (GEMINI_IMAGE_MODEL etc.),
+    # with the same validation as ImageGenerationService performs at startup.
+    config = get_config()
 
     try:
         provider = GeminiImageProvider(config)

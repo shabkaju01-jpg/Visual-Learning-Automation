@@ -405,15 +405,15 @@ From the Google Generative AI [Prohibited Use Policy](https://policies.google.co
 
 ## Live Verification Status
 
-**Revision 7 addition — Revision 7: Final Corrections**
+**Revision 8 addition â€” Revision 8: Final Defect Corrections**
 
 | Field | Value |
 |---|---|
 | Default model | gemini-nano-banana-3 (from Wave 1 research) |
 | API surface | Gemini Developer API (api_key auth) |
-| SDK | google-genai>=0.8 |
-| Live verification | PENDING — requires GEMINI_API_KEY with image-generation access |
-| Deployment blocker | Yes — model availability must be verified before production use |
+| SDK | google-genai>=1.0,<2 |
+| Live verification | PENDING ï¿½ requires GEMINI_API_KEY with image-generation access |
+| Deployment blocker | Yes ï¿½ model availability must be verified before production use |
 
 The model identifier gemini-nano-banana-3 has not been verified with a live API call. Treat all API-shape claims as UNVERIFIED until a live smoke test passes.
 
@@ -424,4 +424,4 @@ The model identifier gemini-nano-banana-3 has not been verified with a live API 
 3. Expected output: illustration_smoke.png saved to 	ests/phase1/smoke_output/
 4. If the model is not found or the API returns an authentication/quota error, update docs/phase1/model_comparison.md with the actual model identifier confirmed in the error response or current API documentation.
 
-> **Status:** UNVERIFIED — live smoke test has not been run. GEMINI_IMAGE_TOTAL_TIMEOUT_SECS (default 240s) is the single env-var controlling the generation deadline; VLAS_IMAGE_BUDGET_SECONDS has been removed.
+> **Status:** UNVERIFIED ï¿½ live smoke test has not been run. GEMINI_IMAGE_TOTAL_TIMEOUT_SECS (default 240s) is the single env-var controlling the generation deadline; VLAS_IMAGE_BUDGET_SECONDS has been removed.

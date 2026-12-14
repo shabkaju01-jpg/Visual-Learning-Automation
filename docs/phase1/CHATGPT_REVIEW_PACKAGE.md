@@ -56,7 +56,7 @@ Two pre-existing fallback tests that asserted the old `(0, 0)` behaviour and two
 
 **Finding:** The sanitised domain exception still chained the original SDK exception through `__cause__`; an SDK error whose args embed the raw API key could surface the credential via chained tracebacks.
 
-**Fix:** All seven raise sites in `image_generation/providers/gemini.py` (including the two dependency-error sites in `__init__` and all five domain mappings in `_map_exception`) now raise `from None`. `_map_exception` documents why: the original SDK exception may embed the raw API key in its args; suppressing the chain keeps the classification information — already carried by the domain exception message and status code — without exposing credentials through `__cause__`, implicit context reporting, or tracebacks.
+**Fix:** `image_generation/providers/gemini.py` no longer raises mapped domain exceptions from inside the active except block. `_map_exception()` returns the mapped domain exception (message redacted with `_redact_key()`, classification preserved in the domain exception type and status code), and `generate()` raises it after the except block, where no exception is being handled. Consequently both `__cause__` and `__context__` are `None` on every domain exception: raising `from None` inside the handler suppressed traceback display but still left the credential-bearing SDK exception reachable at `exc.__context__`. The two `GeminiDependencyError` sites in `__init__` follow the same raise-outside-the-handler pattern, and the constructor hint message now names the tested pin `google-genai>=1.0,<2`.
 
 **Tests proving it (all PASS):**
 - `TestNoCauseOnDomainErrors::test_no_cause_on_auth_error`
@@ -64,6 +64,7 @@ Two pre-existing fallback tests that asserted the old `(0, 0)` behaviour and two
 - `TestNoCauseOnDomainErrors::test_no_cause_on_rate_limit_error`
 - `TestNoCauseOnDomainErrors::test_no_cause_on_api_error`
 - `TestApiKeyNotInChainOrTraceback::test_api_key_not_in_cause`
+- `TestApiKeyNotInChainOrTraceback::test_api_key_not_in_context` (asserts `exc.__context__ is None` and the fake key absent from `repr(exc.__context__)` on the auth and fallback paths)
 - `TestApiKeyNotInChainOrTraceback::test_api_key_not_in_traceback`
 - `TestApiKeyNotInChainOrTraceback::test_api_key_not_in_metadata_json`
 - `TestApiKeyRedaction::test_api_key_not_in_exception_message`
@@ -73,7 +74,7 @@ Two pre-existing fallback tests that asserted the old `(0, 0)` behaviour and two
 
 **Finding:** The smoke test had to be checked for key safety, use of the production validation path, exit-code contract, required printed evidence, and collection-time safety.
 
-**Fix:** `tests/phase1/smoke_test_gemini_live.py` was rewritten: it reads `GEMINI_API_KEY` from the environment and never prints the key or any substring of it (only its length); it validates the returned bytes through `ImageValidationService.validate()` — the same production validation, which also yields the image dimensions — instead of custom dimension parsers; it exits 1 on any failure and exits 0 with a clear SKIP message when the key is unset; it prints Python version, google-genai version, Pillow version, the configured model, the response status, image dimensions, and the saved file size; and it executes only under `if __name__ == "__main__":`, so collection-time imports perform no API calls.
+**Fix:** `tests/phase1/smoke_test_gemini_live.py` was rewritten: it reads `GEMINI_API_KEY` from the environment and never prints the key or any substring of it (only its length); it derives its configuration from `image_generation.config.get_config()` — the same environment-driven, validated configuration production uses — so the live call exercises the configured model, image size, aspect ratio and timeouts (`GEMINI_IMAGE_MODEL` and friends) rather than a hardcoded default, and the printed model is `config.model`; it validates the returned bytes through `ImageValidationService.validate()` — the same production validation, which also yields the image dimensions — instead of custom dimension parsers; it exits 1 on any failure and exits 0 with a clear SKIP message when the key is unset; it prints Python version, google-genai version, Pillow version, the configured model, the response status, image dimensions, and the saved file size; and it executes only under `if __name__ == "__main__":`, so collection-time imports perform no API calls.
 
 **Verification:** Executed as `py -3.11 tests/phase1/smoke_test_gemini_live.py` with `GEMINI_API_KEY` unset → exit code 0 with the documented SKIP message, recorded verbatim in `docs/phase1/test_execution_report_r8.md`. Live verification remains pending (KI-R8-1).
 
@@ -86,14 +87,16 @@ All Phase 1 and Phase 0 suites were run with the live builder confirmed listenin
 | Suite | Tests | Skips | Failures |
 |---|---|---|---|
 | `tests/phase1/test_image_validation.py` | 40 | 0 | 0 |
-| `tests/phase1/test_gemini_provider.py` | 30 | 0 | 0 |
+| `tests/phase1/test_gemini_provider.py` | 31 | 0 | 0 |
 | `tests/phase1/test_image_service.py` | 28 | 0 | 0 |
 | `tests/phase1/test_pipeline_integration.py` | 10 | 0 | 0 |
 | `tests/phase1/test_regression_phase1.py` | 12 | 0 | 0 |
 | `test_outputs.py` | 17 passed / 5 skipped | 5 (PNG/PDF degraded mode only) | 0 |
 | `test_regression.py` | 33 | 0 | 0 |
 | `automation/tests/test_full_cycle.py` | 18 PASS | 0 | 0 FAIL |
-| **TOTAL** | **170 passed + 18 PASS** | **5** | **0** |
+| **TOTAL** | **171 passed + 18 PASS** | **5** | **0** |
+
+The Revision 8 counts above come from the verification re-run performed after the Revision 8 review corrections (B1–B3) landed: `tests/phase1/test_gemini_provider.py` now also contains `TestApiKeyNotInChainOrTraceback::test_api_key_not_in_context`, and every suite was re-executed with the live builder confirmed listening on `127.0.0.1:8765` (restarted with `PUPPETEER_EXECUTABLE_PATH` pinned to the system Chrome, restoring the SVG-rendering path). Verbatim per-command stdout+stderr for this re-run is what `docs/phase1/test_execution_report_r8.md` now contains.
 
 Live Gemini smoke test: **PENDING** (`GEMINI_API_KEY` not set in the verification environment; KI-R8-1). Skipped tests are not counted as passed.
 
@@ -106,9 +109,9 @@ Live Gemini smoke test: **PENDING** (`GEMINI_API_KEY` not set in the verificatio
 - [ ] `_call_with_retry()` recomputes the per-attempt timeout from `deadline - time.monotonic()` before every SDK call
 - [ ] No SDK call is started once the deadline has passed; `GeminiTimeoutError` propagates and earlier successful images are preserved
 - [ ] `requirements.txt` pins `google-genai>=1.0,<2` and every doc/spec version statement agrees; the report records google-genai 1.75.0
-- [ ] All seven raise sites in `image_generation/providers/gemini.py` use `from None`; `__cause__` is None on every domain exception
-- [ ] API key absent from domain exception message, args, `__cause__`, formatted traceback, captured logs, and `image_generation_metadata.json`
-- [ ] `smoke_test_gemini_live.py` never prints the key, validates via `ImageValidationService.validate()`, exits 0 on skip / 1 on failure, prints Python+SDK+model+status+dimensions+file-size, and is `__main__`-guarded
+- [ ] Domain exceptions in `image_generation/providers/gemini.py` are raised outside the active except block: `__cause__` and `__context__` are both `None` on every mapped domain exception, so a key-bearing SDK exception is unreachable from the domain error
+- [ ] API key absent from domain exception message, args, `__cause__`, `__context__`, formatted traceback, captured logs, and `image_generation_metadata.json` (see `test_api_key_not_in_context`)
+- [ ] `smoke_test_gemini_live.py` never prints the key, builds its configuration through `image_generation.config.get_config()` (configured model, size, ratio, timeouts), validates via `ImageValidationService.validate()`, exits 0 on skip / 1 on failure, prints Python+SDK+model+status+dimensions+file-size, and is `__main__`-guarded
 - [ ] `tests/phase1/test_pipeline_integration.py` and `tests/phase1/test_regression_phase1.py`: 0 skips (builder on 8765)
 - [ ] `test_outputs.py`: 17 passed, 5 skipped (degraded-mode PNG/PDF only)
 - [ ] `test_regression.py`: 33 passed; `automation/tests/test_full_cycle.py`: 18 PASS / 0 FAIL

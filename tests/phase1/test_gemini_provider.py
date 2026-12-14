@@ -539,27 +539,25 @@ class TestNoCauseOnDomainErrors(unittest.TestCase):
         exc = self._raise_and_capture(self._CASES[0][1], GeminiAuthError)
         self.assertIsInstance(exc, GeminiAuthError)
         self.assertIsNone(exc.__cause__, "__cause__ must be None on GeminiAuthError")
-        self.assertTrue(exc.__suppress_context__, "__suppress_context__ must be True so the SDK exception is not chained")
+        self.assertIsNone(exc.__context__, "__context__ must be None on GeminiAuthError")
 
     def test_no_cause_on_billing_error(self):
         exc = self._raise_and_capture(self._CASES[1][1], GeminiBillingError)
         self.assertIsInstance(exc, GeminiBillingError)
         self.assertIsNone(exc.__cause__, "__cause__ must be None on GeminiBillingError")
-        self.assertTrue(exc.__suppress_context__, "__suppress_context__ must be True so the SDK exception is not chained")
+        self.assertIsNone(exc.__context__, "__context__ must be None on GeminiBillingError")
 
     def test_no_cause_on_rate_limit_error(self):
         exc = self._raise_and_capture(self._CASES[2][1], GeminiRateLimitError)
         self.assertIsInstance(exc, GeminiRateLimitError)
         self.assertIsNone(exc.__cause__, "__cause__ must be None on GeminiRateLimitError")
-        self.assertTrue(exc.__suppress_context__, "__suppress_context__ must be True so the SDK exception is not chained")
+        self.assertIsNone(exc.__context__, "__context__ must be None on GeminiRateLimitError")
 
     def test_no_cause_on_api_error(self):
         exc = self._raise_and_capture(self._CASES[3][1], GeminiAPIError)
         self.assertIsInstance(exc, GeminiAPIError)
         self.assertIsNone(exc.__cause__, "__cause__ must be None on GeminiAPIError")
-        self.assertTrue(exc.__suppress_context__, "__suppress_context__ must be True so the SDK exception is not chained")
-
-        self.assertTrue(exc.__suppress_context__, "__suppress_context__ must be True so the SDK exception chain is not reported")
+        self.assertIsNone(exc.__context__, "__context__ must be None on GeminiAPIError")
 
 
 class TestApiKeyNotInChainOrTraceback(unittest.TestCase):
@@ -587,8 +585,46 @@ class TestApiKeyNotInChainOrTraceback(unittest.TestCase):
             cleanup()
 
         self.assertIsNone(exc.__cause__, "__cause__ must be None — chained SDK exception may embed the API key")
-        self.assertTrue(exc.__suppress_context__, "__suppress_context__ must be True — implicit chaining may embed the API key")
+        self.assertIsNone(exc.__context__, "__context__ must be None — implicit chaining may embed the API key")
         self.assertNotIn(fake_key, repr(getattr(exc, "__cause__", None)))
+        self.assertNotIn(fake_key, repr(getattr(exc, "__context__", None)))
+
+    def test_api_key_not_in_context(self):
+        """exc.__context__ must be None so the SDK exception cannot be walked to find the key."""
+        fake_key = "FAKE-KEY-CTXT-2468"
+        # Auth path: SDK exception message contains the raw key.
+        sdk_exc = _FakeSDKException(
+            f"Invalid API key {fake_key} supplied", status_code=401
+        )
+        cleanup = _install_genai(side_effect=sdk_exc)
+        try:
+            from image_generation.providers.gemini import GeminiImageProvider
+            provider = GeminiImageProvider(_make_config(api_key=fake_key))
+            with self.assertRaises(GeminiAuthError) as ctx:
+                provider.generate("prompt", 1)
+            exc = ctx.exception
+        finally:
+            cleanup()
+
+        self.assertIsNone(exc.__context__, "__context__ must be None on the auth path")
+        self.assertNotIn(fake_key, repr(exc.__context__))
+
+        # Fallback path: unmapped SDK exception message contains the raw key.
+        sdk_exc = _FakeSDKException(
+            f"Server error while using key {fake_key}", status_code=500
+        )
+        cleanup = _install_genai(side_effect=sdk_exc)
+        try:
+            from image_generation.providers.gemini import GeminiImageProvider
+            provider = GeminiImageProvider(_make_config(api_key=fake_key))
+            with self.assertRaises(GeminiAPIError) as ctx:
+                provider.generate("prompt", 1)
+            exc = ctx.exception
+        finally:
+            cleanup()
+
+        self.assertIsNone(exc.__context__, "__context__ must be None on the fallback path")
+        self.assertNotIn(fake_key, repr(exc.__context__))
 
     def test_api_key_not_in_traceback(self):
         """Formatted traceback of the domain error must not contain the raw API key."""
