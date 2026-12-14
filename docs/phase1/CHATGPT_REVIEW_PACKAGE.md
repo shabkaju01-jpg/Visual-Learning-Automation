@@ -342,7 +342,7 @@ Review the following for correctness, completeness, and consistency:
 
 7. **Research (F-03):** Check UNVERIFIED markers in `gemini_api_feasibility.md`, `model_comparison.md`, `cost_and_limitations.md`. Verify source URLs are real and accessible.
 
-8. **SDK version (F-04):** Confirm `requirements.txt` pins `google-genai>=0.8,<2` (R6 uses `1.75.0`). Confirm no `TypeError` fallback in `gemini.py`.
+8. **SDK version (F-04):** Confirm `requirements.txt` pins `google-genai>=1.0,<2` (R6 uses `1.75.0`). Confirm no `TypeError` fallback in `gemini.py`.
 
 9. **Corrupt image rejection (F-07):** Confirm `ImageValidationService.validate()` attempts a full image decode (Pillow or pure-Python truncation check), not just magic byte check. Confirm AC-21 and AC-22 tests pass.
 

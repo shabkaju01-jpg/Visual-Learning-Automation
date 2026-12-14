@@ -142,11 +142,11 @@ client = genai.Client(api_key='YOUR_API_KEY')   # explicit key — Revision 6 co
 > **Source:** `https://pypi.org/pypi/google-genai/json` — `releases` key, latest entry with `yanked: false`  
 > **Verified:** 2025-07-15
 
-**Version constraint for VLAS:** `google-genai>=3.9,<4`
+**Version constraint for VLAS:** `google-genai>=1.0,<2`
 
 **Install:**
 ```bash
-pip install "google-genai>=3.9,<4"
+pip install "google-genai>=1.0,<2"
 ```
 
 **Note:** `google-genai` is distinct from the older `google-generativeai` package. Do not use the older package — it uses a different API (the deprecated `generateContent`-based flow without the Interactions API).
@@ -345,7 +345,7 @@ The SDK handles:
 - Serialisation and error mapping
 - Automatic routing to the correct API endpoint
 
-**SDK version to use:** `google-genai>=3.9,<4`
+**SDK version to use:** `google-genai>=1.0,<2`
 
 **Canonical VLAS constructor and call (confirmed in Revision 6):**
 

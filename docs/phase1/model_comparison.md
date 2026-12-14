@@ -33,7 +33,7 @@ The Vertex AI / Imagen 3 path (Option B) is disqualified on two grounds:
 
 **Consistency check for Option A:**
 - Auth: `genai.Client(api_key=config.api_key)` ✓ confirmed in SDK README
-- SDK: `google-genai>=3.9,<4` ✓ latest stable version 3.9.0
+- SDK: `google-genai>=1.0,<2` ✓ tested with 1.75.0
 - Endpoint: `generativelanguage.googleapis.com/v1beta/interactions` ✓ confirmed in REST examples
 - Model: `gemini-nano-banana-3` ✓ confirmed in image generation docs
 - Call: `client.interactions.create(model=..., input=..., response_format={...})` ✓ confirmed

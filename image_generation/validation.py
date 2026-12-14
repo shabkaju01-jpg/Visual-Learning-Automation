@@ -74,8 +74,8 @@ def validate_image_bytes(data: bytes, min_bytes: int = 1024) -> tuple[int, int]:
     2. Reject data shorter than min_bytes.
     3. Check for PNG or JPEG magic bytes.
     4. Full decode via Pillow when available (verify + re-open for dimensions).
-    5. Pure-Python structural check when Pillow is absent (IEND/EOI markers).
-    6. Reject zero dimensions (Pillow path only).
+    5. Pure-Python structural check when Pillow is absent (IEND/EOI markers + dimension parsing).
+    6. Reject dimensions below _MIN_DIMENSION in both paths.
     """
     # 1. Empty/None check
     if not data:
@@ -112,10 +112,14 @@ def validate_image_bytes(data: bytes, min_bytes: int = 1024) -> tuple[int, int]:
         except Exception as exc:
             raise ImageValidationError(f"Image cannot be fully decoded: {exc}") from exc
 
-        # 6. Zero-dimension check (Pillow path only)
+        # 6. Dimension enforcement (Pillow path)
         if w == 0 or h == 0:
             raise ImageValidationError("Image has zero dimensions")
-
+        if w < _MIN_DIMENSION or h < _MIN_DIMENSION:
+            raise ImageValidationError(
+                f"Image dimensions too small ({w}\u00d7{h}px); "
+                f"minimum is {_MIN_DIMENSION}\u00d7{_MIN_DIMENSION}px"
+            )
         return (w, h)
 
     except ImportError:
@@ -126,13 +130,30 @@ def validate_image_bytes(data: bytes, min_bytes: int = 1024) -> tuple[int, int]:
         # Look for IEND chunk — last 12 bytes contain b"IEND" + 4-byte CRC
         if b"IEND" not in data[-12:]:
             raise ImageValidationError("PNG is truncated (missing IEND chunk)")
+        # Parse dimensions from IHDR chunk (bytes 16–23 of the file)
+        dims = _extract_png_dimensions(data)
+        if dims is None:
+            raise ImageValidationError("PNG IHDR chunk missing or malformed")
+        w, h = dims
     else:
         # JPEG: last 2 bytes must be EOI marker \xff\xd9
         if data[-2:] != b"\xff\xd9":
             raise ImageValidationError("JPEG is truncated (missing EOI marker)")
+        # Parse dimensions from SOF marker
+        dims = _extract_jpeg_dimensions(data)
+        if dims is None:
+            raise ImageValidationError("JPEG dimensions cannot be determined")
+        w, h = dims
 
-    # Dimensions unknown without Pillow
-    return (0, 0)
+    # Enforce minimum dimensions in the pure-Python fallback
+    if w == 0 or h == 0:
+        raise ImageValidationError("Image has zero dimensions")
+    if w < _MIN_DIMENSION or h < _MIN_DIMENSION:
+        raise ImageValidationError(
+            f"Image dimensions too small ({w}\u00d7{h}px); "
+            f"minimum is {_MIN_DIMENSION}\u00d7{_MIN_DIMENSION}px"
+        )
+    return (w, h)
 
 
 class ImageValidationService:
@@ -154,7 +175,7 @@ class ImageValidationService:
         Returns
         -------
         tuple[int, int]
-            (width, height) of the image; (0, 0) when Pillow is unavailable.
+            (width, height) of the image.
 
         Raises
         ------

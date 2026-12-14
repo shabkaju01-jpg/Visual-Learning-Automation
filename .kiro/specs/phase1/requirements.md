@@ -4,7 +4,7 @@
 **Phase:** 1 — Gemini Image Generation
 **Base branch:** phase1-gemini worktree (built on Phase 0 corrections)
 **Date:** 2025-07
-**Revision:** 6 — Wave 1: API architecture decision confirmed (Option A: Gemini Developer API, `gemini-nano-banana-3`, `genai.Client(api_key=...)`, `google-genai>=3.9,<4`)
+**Revision:** 6 — Wave 1: API architecture decision confirmed (Option A: Gemini Developer API, `gemini-nano-banana-3`, `genai.Client(api_key=...)`, `google-genai>=1.0,<2`)
 
 ---
 
@@ -163,7 +163,7 @@ The `google-genai` Python package must be pinned to `>=3.9,<4`. Version 3.9.0 is
 
 ```
 # Optional: required for Gemini image generation (image_provider=gemini)
-google-genai>=3.9,<4
+google-genai>=1.0,<2
 ```
 
 The `api_key` constructor kwarg (`genai.Client(api_key=...)`) is confirmed to work in `google-genai>=1.0.0`. No `TypeError` fallback and no `os.environ` mutation for the API key is needed or permitted.
@@ -215,7 +215,7 @@ See `acceptance_criteria.md` for the complete, testable list.
 
 | Finding | Action |
 |---|---|
-| **F-04 (HIGH)** — SDK version constraint | **Addressed.** REQ-NF-6 added: `google-genai>=3.9,<4` version constraint, confirmed `api_key` kwarg support, no `TypeError`/env-mutation fallback. |
+| **F-04 (HIGH)** — SDK version constraint | **Addressed.** REQ-NF-6 added: `google-genai>=1.0,<2` version constraint, confirmed `api_key` kwarg support, no `TypeError`/env-mutation fallback. |
 | **F-08 (MEDIUM)** — API key redaction | **Addressed.** REQ-NF-7 added: key must never appear in logs, exceptions, or any generated file. |
 
 ## Review Response Notes (Revision 4)
@@ -234,7 +234,7 @@ See `acceptance_criteria.md` for the complete, testable list.
 |---|---|---|
 | **API surface selection (Option A vs B)** | Official docs confirm Imagen is shut down; Nano Banana models are available on Developer API | **Option A selected and confirmed.** No requirements changes needed. |
 | **Default model `gemini-nano-banana-3`** | Confirmed in `aistudio.google.com/docs/image-generation` model selection section | **Correct. No change.** |
-| **SDK version `google-genai>=3.9,<4`** | 3.9.0 is current stable release on PyPI (`pypi.org/pypi/google-genai/json`) | **Correct. No change.** |
+| **SDK version `google-genai>=1.0,<2`** | 3.9.0 is current stable release on PyPI (`pypi.org/pypi/google-genai/json`) | **Correct. No change.** |
 | **`GEMINI_API_KEY` env var** | SDK README "Create a client": `genai.Client(api_key='GEMINI_API_KEY')` — API key name confirmed | **Correct. No change.** |
 | **`GEMINI_IMAGE_MODEL` default** | `gemini-nano-banana-3` is confirmed latest Nano Banana model | **Correct. No change.** |
 | **`GEMINI_IMAGE_SIZE` default `1K`** | `1K` confirmed supported on all Nano Banana models | **Correct. No change.** |

@@ -235,13 +235,23 @@ class ImageGenerationService:
 
         Retries on GeminiRateLimitError and GeminiTimeoutError only.
         Backoff: min(2**attempt, 60) seconds (1s, 2s, 4s for attempts 0, 1, 2).
-        The deadline (absolute monotonic timestamp) is enforced before every sleep
-        and before every retry attempt.
+        The deadline (absolute monotonic timestamp) is enforced before every sleep,
+        before every retry attempt, and before every SDK call.
+        The timeout parameter is the maximum cap; the actual per-call timeout
+        shrinks to min(timeout, deadline - now) so it never exceeds the remaining budget.
         """
         max_retries = self._config.max_retries
         for attempt in range(max_retries + 1):
             try:
-                return provider.generate(prompt, index, timeout=timeout)
+                # Recompute timeout for this attempt from remaining deadline
+                if deadline is not None:
+                    remaining_at_call = deadline - time.monotonic()
+                    if remaining_at_call <= 0:
+                        raise GeminiTimeoutError("Generation deadline exceeded before SDK call")
+                    call_timeout = min(timeout, remaining_at_call)
+                else:
+                    call_timeout = timeout
+                return provider.generate(prompt, index, timeout=call_timeout)
             except GeminiRateLimitError:
                 if attempt == max_retries:
                     raise

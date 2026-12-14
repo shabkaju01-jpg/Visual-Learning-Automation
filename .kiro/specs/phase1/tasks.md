@@ -516,14 +516,14 @@ Add `google-genai` to `requirements.txt` (or create it if absent) as an optional
 ```
 # Optional: required for Gemini image generation (image_provider=gemini)
 # Version 3.9.0 is the latest stable as of 2025-07-15 (source: pypi.org/pypi/google-genai/json)
-google-genai>=3.9,<4
+google-genai>=1.0,<2
 ```
 
 It must NOT be listed as a hard dependency that breaks the install when absent; the package is imported lazily. The `google-cloud-core` and `google-api-core` packages must NOT be added — exception mapping in `gemini.py` uses status codes and message strings, not `google.api_core` class instances.
 
 **Install command for development:**
 ```bash
-pip install "google-genai>=3.9,<4"
+pip install "google-genai>=1.0,<2"
 ```
 
 ---
@@ -559,7 +559,7 @@ Deliverable: passing test output with zero skips (evidence in PR description)
 
 | Finding | Action taken in this document |
 |---|---|
-| **F-04 (HIGH)** — SDK version constraint | Dependency section updated: `google-genai>=3.9,<4` with rationale, install command. Step 7 updated: `TypeError` fallback and `os.environ` mutation removed; direct `genai.Client(api_key=...)` with sanitised error wrapping. |
+| **F-04 (HIGH)** — SDK version constraint | Dependency section updated: `google-genai>=1.0,<2` with rationale, install command. Step 7 updated: `TypeError` fallback and `os.environ` mutation removed; direct `genai.Client(api_key=...)` with sanitised error wrapping. |
 | **F-06 (MEDIUM)** — Integration testing plan | Step 25 added: run integration tests with live builder on port 8765 before creating PR; zero skips required. |
 | **F-07 (MEDIUM)** — Image validation | Step 8 updated: Pillow-based full decode (`verify()`) when available; pure-Python truncation detection (IEND/EOI checks) when not; rejects corrupt-but-valid-header images. |
 | **F-08 (MEDIUM)** — Environment safety | Step 7 updated: `_redact_key()` sanitisation before any exception wrapping; API key never in exception messages or logs. |
