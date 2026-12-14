@@ -14,7 +14,7 @@ from typing import Protocol, runtime_checkable
 class ImageGenerationProvider(Protocol):
     """Structural interface for image generation providers."""
 
-    def generate(self, prompt: str, index: int) -> bytes:
+    def generate(self, prompt: str, index: int, timeout: float = 90.0) -> bytes:
         """Generate image bytes for the given prompt.
 
         Parameters
@@ -23,6 +23,9 @@ class ImageGenerationProvider(Protocol):
             The illustration prompt text.
         index : int
             1-based position in the prompts list (used for logging and naming).
+        timeout : float
+            Per-request timeout in seconds. Providers that do not support
+            SDK-level timeout should accept and ignore this parameter.
 
         Returns
         -------

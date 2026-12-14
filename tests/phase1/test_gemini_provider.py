@@ -353,5 +353,162 @@ class TestGeminiProviderEnvIsolation(unittest.TestCase):
             self.assertIsNone(cfg.api_key)
 
 
+# ---------------------------------------------------------------------------
+# Tests: R5-02 — os.environ not mutated; TypeError raises GeminiDependencyError
+# ---------------------------------------------------------------------------
+
+class TestConstructorNoEnvMutation(unittest.TestCase):
+    """GeminiImageProvider constructor must never write to os.environ."""
+
+    def test_constructor_does_not_mutate_environ(self):
+        """When genai.Client raises TypeError, os.environ must be unchanged."""
+        google_mod = types.ModuleType("google")
+        genai_mod = types.ModuleType("google.genai")
+
+        def _client_raises_type_error(**kwargs):
+            raise TypeError("unexpected keyword argument 'api_key'")
+
+        genai_mod.Client = _client_raises_type_error
+        google_mod.genai = genai_mod
+        sys.modules["google"] = google_mod
+        sys.modules["google.genai"] = genai_mod
+        sys.modules.pop("image_generation.providers.gemini", None)
+
+        env_before = dict(os.environ)
+        try:
+            from image_generation.providers.gemini import GeminiImageProvider
+            from image_generation.exceptions import GeminiDependencyError
+            with self.assertRaises(GeminiDependencyError):
+                GeminiImageProvider(_make_config("TEST-ENVIRON-KEY-XYZ"))
+        finally:
+            sys.modules.pop("google", None)
+            sys.modules.pop("google.genai", None)
+            sys.modules.pop("image_generation.providers.gemini", None)
+
+        env_after = dict(os.environ)
+        self.assertEqual(env_before, env_after, "os.environ must not be modified on TypeError")
+        self.assertNotIn("GEMINI_API_KEY", os.environ)
+
+    def test_constructor_raises_dependency_error_on_type_error(self):
+        """When genai.Client raises TypeError, GeminiDependencyError is raised (not swallowed)."""
+        google_mod = types.ModuleType("google")
+        genai_mod = types.ModuleType("google.genai")
+
+        def _client_raises_type_error(**kwargs):
+            raise TypeError("unexpected keyword argument 'api_key'")
+
+        genai_mod.Client = _client_raises_type_error
+        google_mod.genai = genai_mod
+        sys.modules["google"] = google_mod
+        sys.modules["google.genai"] = genai_mod
+        sys.modules.pop("image_generation.providers.gemini", None)
+
+        try:
+            from image_generation.providers.gemini import GeminiImageProvider
+            from image_generation.exceptions import GeminiDependencyError
+            with self.assertRaises(GeminiDependencyError) as ctx:
+                GeminiImageProvider(_make_config())
+            self.assertIn("api_key=", str(ctx.exception))
+        finally:
+            sys.modules.pop("google", None)
+            sys.modules.pop("google.genai", None)
+            sys.modules.pop("image_generation.providers.gemini", None)
+
+
+# ---------------------------------------------------------------------------
+# Tests: R5-04 — API key redaction
+# ---------------------------------------------------------------------------
+
+class TestRedactKey(unittest.TestCase):
+    """Unit tests for the _redact_key() helper."""
+
+    def test_redact_key_long(self):
+        """Key 'abcdefghij' (10 chars) → '***ghij'."""
+        from image_generation.providers.gemini import _redact_key
+        self.assertEqual(_redact_key("abcdefghij"), "***ghij")
+
+    def test_redact_key_short(self):
+        """Key 'abc' (3 chars, < 8) → '***'."""
+        from image_generation.providers.gemini import _redact_key
+        self.assertEqual(_redact_key("abc"), "***")
+
+    def test_redact_key_empty(self):
+        """Key '' → '***'."""
+        from image_generation.providers.gemini import _redact_key
+        self.assertEqual(_redact_key(""), "***")
+
+
+class TestApiKeyRedaction(unittest.TestCase):
+    """API key must not appear in exception messages or log output."""
+
+    def test_api_key_not_in_exception_message(self):
+        """Mock SDK raising an exception whose message contains the fake key.
+
+        The caught GeminiAuthError message must NOT contain the raw key.
+        """
+        fake_key = "FAKE-KEY-1234"
+        exc = _FakeSDKException(
+            f"The API key {fake_key} is invalid or expired",
+            status_code=401,
+        )
+        cleanup = _install_genai(side_effect=exc)
+        try:
+            from image_generation.providers.gemini import GeminiImageProvider
+            from image_generation.exceptions import GeminiAuthError
+            provider = GeminiImageProvider(_make_config(api_key=fake_key))
+            with self.assertRaises(GeminiAuthError) as ctx:
+                provider.generate("prompt", 1)
+            self.assertNotIn(
+                fake_key,
+                str(ctx.exception),
+                f"Raw API key '{fake_key}' must not appear in exception: {ctx.exception}",
+            )
+        finally:
+            cleanup()
+
+    def test_api_key_not_in_log_output(self):
+        """Log calls during a failed generation must not contain the raw API key."""
+        fake_key = "FAKE-KEY-5678"
+        exc = _FakeSDKException(
+            f"Authentication failed for key {fake_key}",
+            status_code=401,
+        )
+        cleanup = _install_genai(side_effect=exc)
+        log_messages = []
+
+        try:
+            from image_generation.providers.gemini import GeminiImageProvider, logger as gemini_logger
+            from image_generation.exceptions import GeminiAuthError
+
+            original_handlers = gemini_logger.handlers[:]
+            import logging as _logging
+
+            class _CapturingHandler(_logging.Handler):
+                def emit(self, record):
+                    log_messages.append(self.format(record))
+
+            handler = _CapturingHandler()
+            gemini_logger.addHandler(handler)
+            gemini_logger.setLevel(_logging.DEBUG)
+            try:
+                provider = GeminiImageProvider(_make_config(api_key=fake_key))
+                try:
+                    provider.generate("prompt", 1)
+                except GeminiAuthError:
+                    pass
+            finally:
+                gemini_logger.removeHandler(handler)
+
+        finally:
+            cleanup()
+
+        for msg in log_messages:
+            self.assertNotIn(
+                fake_key,
+                msg,
+                f"Raw API key '{fake_key}' must not appear in log: {msg}",
+            )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -30,6 +30,13 @@ logger = logging.getLogger(__name__)
 _BILLING_KEYWORDS = {"billing", "upgrade", "enable billing"}
 
 
+def _redact_key(key: str) -> str:
+    """Return a redacted version of an API key for safe logging/exceptions."""
+    if not key or len(key) < 8:
+        return "***"
+    return f"***{key[-4:]}"
+
+
 class GeminiImageProvider:
     """Calls the Gemini API via the google-genai SDK to generate images."""
 
@@ -43,34 +50,30 @@ class GeminiImageProvider:
 
         try:
             self._client = genai.Client(api_key=config.api_key)
-        except TypeError:
-            # SDK version does not accept api_key kwarg.
-            # Set the env var so the SDK reads it from the environment.
-            # This permanently mutates os.environ for the process lifetime.
-            # This is intentional: the key should remain available for all
-            # subsequent SDK calls in this process. Under tests that inject a
-            # fake key via ImageGenerationConfig while GEMINI_API_KEY is unset,
-            # this fallback will set GEMINI_API_KEY in the test process
-            # environment — test cases that rely on GEMINI_API_KEY being absent
-            # must run before any GeminiImageProvider construction, or use
-            # unittest.mock.patch.dict(os.environ, clear=True) to isolate.
-            import os as _os
-            _os.environ["GEMINI_API_KEY"] = config.api_key
-            try:
-                self._client = genai.Client()
-            except Exception as inner:
-                raise GeminiDependencyError(
-                    f"SDK Client() construction failed after api_key fallback: {inner}"
-                ) from inner
+        except TypeError as exc:
+            raise GeminiDependencyError(
+                "google-genai SDK does not support api_key= constructor argument. "
+                "Install google-genai>=0.8"
+            ) from exc
 
+        self._config = config
         self._model = config.model
         self._image_size = config.image_size
         self._aspect_ratio = config.aspect_ratio
 
-    def generate(self, prompt: str, index: int) -> bytes:
+    def generate(self, prompt: str, index: int, timeout: float = 90.0) -> bytes:
         """Generate image bytes for the given prompt.
 
         Makes exactly one attempt. Retry logic lives in ImageGenerationService.
+
+        Parameters
+        ----------
+        prompt : str
+            The illustration prompt text.
+        index : int
+            1-based position in the prompts list (used for logging).
+        timeout : float
+            Per-request timeout in seconds. Passed to the SDK call.
         """
         try:
             interaction = self._client.interactions.create(
@@ -82,9 +85,10 @@ class GeminiImageProvider:
                     "aspect_ratio": self._aspect_ratio,
                     "image_size": self._image_size,
                 },
+                timeout=timeout,
             )
         except Exception as exc:
-            self._map_exception(exc)
+            self._map_exception(exc, self._config.api_key)
 
         # Guard the response — model may return a text-only or refusal response
         if interaction.output_image is None or interaction.output_image.data is None:
@@ -96,15 +100,23 @@ class GeminiImageProvider:
         return base64.b64decode(interaction.output_image.data)
 
     @staticmethod
-    def _map_exception(exc: Exception) -> None:
+    def _map_exception(exc: Exception, api_key: str | None = None) -> None:
         """Map an SDK/HTTP exception to a domain exception and raise it.
 
         Status code and message inspection only — no google.api_core imports.
         Parentheses on the billing condition are REQUIRED for correct
         operator precedence (see design.md for the full explanation).
+
+        The API key is redacted from the exception message before propagation.
         """
         status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
-        message = str(exc).lower()
+        raw_message = str(exc)
+
+        # Redact the API key from the exception message if present
+        if api_key:
+            raw_message = raw_message.replace(api_key, _redact_key(api_key))
+
+        message = raw_message.lower()
 
         # Billing errors: billing-specific keyword AND matching HTTP status.
         # "permission" is intentionally NOT in _BILLING_KEYWORDS — it is auth
@@ -119,27 +131,27 @@ class GeminiImageProvider:
         # "upgrade" regardless of HTTP status code.
         if (any(kw in message for kw in _BILLING_KEYWORDS)
                 and status in (401, 403, 429)):
-            raise GeminiBillingError(str(exc)) from exc
+            raise GeminiBillingError(raw_message) from exc
 
         # Auth errors: 401/403 without billing language
         if (status in (401, 403)
                 or "unauthenticated" in message
                 or "unauthorized" in message):
-            raise GeminiAuthError(str(exc)) from exc
+            raise GeminiAuthError(raw_message) from exc
 
         # Rate limit: 429 without billing language
         if status == 429:
-            raise GeminiRateLimitError(str(exc)) from exc
+            raise GeminiRateLimitError(raw_message) from exc
 
         # Timeout
         if (status == 408
                 or isinstance(exc, TimeoutError)
                 or "timeout" in message
                 or "deadline" in message):
-            raise GeminiTimeoutError(str(exc)) from exc
+            raise GeminiTimeoutError(raw_message) from exc
 
         # Fallback
-        raise GeminiAPIError(message=str(exc), status_code=status) from exc
+        raise GeminiAPIError(message=raw_message, status_code=status) from exc
 
     @property
     def provider_name(self) -> str:

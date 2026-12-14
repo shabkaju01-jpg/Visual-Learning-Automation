@@ -14,7 +14,7 @@ from ..exceptions import ImageGenerationError
 class NullImageProvider:
     """Always raises ImageGenerationError. Used for testing disabled state."""
 
-    def generate(self, prompt: str, index: int) -> bytes:
+    def generate(self, prompt: str, index: int, timeout: float = 90.0) -> bytes:
         raise ImageGenerationError("Image generation is disabled")
 
     @property

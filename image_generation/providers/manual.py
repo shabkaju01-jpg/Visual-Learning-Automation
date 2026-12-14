@@ -36,7 +36,7 @@ class ManualImageProvider:
                     f"manual_images[{idx}] is not valid base64: {exc}"
                 ) from exc
 
-    def generate(self, prompt: str, index: int) -> bytes:
+    def generate(self, prompt: str, index: int, timeout: float = 90.0) -> bytes:
         """Return the pre-decoded image at the given 1-based index.
 
         Parameters
@@ -45,6 +45,8 @@ class ManualImageProvider:
             Unused — present for interface compatibility.
         index : int
             1-based position in the prompts list.
+        timeout : float
+            Unused — present for interface compatibility.
 
         Returns
         -------

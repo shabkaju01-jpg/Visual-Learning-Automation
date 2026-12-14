@@ -28,6 +28,7 @@ _DEFAULT_ASPECT_RATIO = "4:3"
 _DEFAULT_MAX_RETRIES = 3
 _DEFAULT_TIMEOUT_SECS = 90
 _DEFAULT_TOTAL_TIMEOUT_SECS = 300
+_DEFAULT_BUDGET_SECS = 240  # VLAS_IMAGE_BUDGET_SECONDS default
 
 _VALID_SIZES = {"1K", "2K", "4K", "8K"}
 _VALID_RATIOS = {
@@ -44,6 +45,7 @@ class ImageGenerationConfig:
     max_retries: int              # GEMINI_IMAGE_MAX_RETRIES
     request_timeout_secs: int     # GEMINI_IMAGE_TIMEOUT_SECS
     total_timeout_secs: int       # GEMINI_IMAGE_TOTAL_TIMEOUT_SECS
+    budget_secs: int = 240        # VLAS_IMAGE_BUDGET_SECONDS (alias for total_timeout)
 
 
 def _load_config() -> ImageGenerationConfig:
@@ -99,6 +101,11 @@ def _load_config() -> ImageGenerationConfig:
     except (ValueError, TypeError):
         total_timeout_secs = _DEFAULT_TOTAL_TIMEOUT_SECS
 
+    try:
+        budget_secs = int(os.environ.get("VLAS_IMAGE_BUDGET_SECONDS", _DEFAULT_BUDGET_SECS))
+    except (ValueError, TypeError):
+        budget_secs = _DEFAULT_BUDGET_SECS
+
     # Cross-validation: 8K size is only supported by gemini-nano-banana-3
     if image_size == "8K" and model != "gemini-nano-banana-3":
         logger.warning(
@@ -116,6 +123,7 @@ def _load_config() -> ImageGenerationConfig:
         max_retries=max_retries,
         request_timeout_secs=request_timeout_secs,
         total_timeout_secs=total_timeout_secs,
+        budget_secs=budget_secs,
     )
 
 

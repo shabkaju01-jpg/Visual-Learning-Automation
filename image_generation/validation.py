@@ -2,7 +2,8 @@
 image_generation/validation.py
 
 ImageValidationService — stateless image byte validation.
-Pure-Python only: no Pillow, no imghdr (removed in Python 3.13).
+Pure-Python only: no imghdr (removed in Python 3.13).
+Pillow is used when available for full decode validation.
 """
 from __future__ import annotations
 
@@ -14,7 +15,8 @@ from .exceptions import ImageValidationError
 logger = logging.getLogger(__name__)
 
 _JPEG_MAGIC = b"\xff\xd8\xff"
-_PNG_MAGIC = b"\x89PNG"
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_PNG_MAGIC_SHORT = b"\x89PNG"
 _MIN_SIZE_BYTES = 4096
 _MIN_DIMENSION = 128
 
@@ -62,6 +64,76 @@ def _extract_png_dimensions(data: bytes) -> tuple[int, int] | None:
     return width, height
 
 
+def validate_image_bytes(data: bytes, min_bytes: int = 1024) -> tuple[int, int]:
+    """Validate image bytes. Returns (width, height).
+
+    Raises ImageValidationError with a descriptive message on failure.
+
+    Validation steps:
+    1. Reject empty or None data.
+    2. Reject data shorter than min_bytes.
+    3. Check for PNG or JPEG magic bytes.
+    4. Full decode via Pillow when available (verify + re-open for dimensions).
+    5. Pure-Python structural check when Pillow is absent (IEND/EOI markers).
+    6. Reject zero dimensions (Pillow path only).
+    """
+    # 1. Empty/None check
+    if not data:
+        raise ImageValidationError("Image data is empty")
+
+    # 2. Minimum size check
+    if len(data) < min_bytes:
+        raise ImageValidationError(f"Image too small: {len(data)} bytes")
+
+    # 3. Magic bytes check
+    is_png = data[:8] == _PNG_MAGIC
+    is_jpeg = data[:3] == _JPEG_MAGIC
+    if not is_png and not is_jpeg:
+        raise ImageValidationError(
+            "Not a recognized image format (expected PNG or JPEG)"
+        )
+
+    # 4. Try Pillow full decode
+    pillow_available = True
+    try:
+        from PIL import Image  # noqa: PLC0415
+        from io import BytesIO  # noqa: PLC0415
+        try:
+            img = Image.open(BytesIO(data))
+            img.verify()  # catches truncated/corrupt files; exhausts the stream
+        except Exception as exc:
+            raise ImageValidationError(f"Image decode failed: {exc}") from exc
+
+        # Re-open after verify() (verify() exhausts the stream)
+        try:
+            img2 = Image.open(BytesIO(data))
+            w, h = img2.size
+        except Exception as exc:
+            raise ImageValidationError(f"Image cannot be reopened after verify: {exc}") from exc
+
+        # 6. Zero-dimension check (Pillow path only)
+        if w == 0 or h == 0:
+            raise ImageValidationError("Image has zero dimensions")
+
+        return (w, h)
+
+    except ImportError:
+        pillow_available = False
+
+    # 5. Pure-Python structural check (Pillow not available)
+    if is_png:
+        # Look for IEND chunk — last 12 bytes contain b"IEND" + 4-byte CRC
+        if b"IEND" not in data[-12:]:
+            raise ImageValidationError("PNG is truncated (missing IEND chunk)")
+    else:
+        # JPEG: last 2 bytes must be EOI marker \xff\xd9
+        if data[-2:] != b"\xff\xd9":
+            raise ImageValidationError("JPEG is truncated (missing EOI marker)")
+
+    # Dimensions unknown without Pillow
+    return (0, 0)
+
+
 class ImageValidationService:
     """Validates image bytes for format, size, and minimum pixel dimensions."""
 
@@ -72,7 +144,7 @@ class ImageValidationService:
         Checks (in order):
         1. Magic bytes — JPEG or PNG.
         2. Minimum size — at least 4096 bytes.
-        3. Pixel dimensions — at least 128×128.
+        3. Pixel dimensions — at least 128×128 (when determinable).
 
         Parameters
         ----------
@@ -86,7 +158,7 @@ class ImageValidationService:
         """
         # 1. Magic bytes
         is_jpeg = data[:3] == _JPEG_MAGIC
-        is_png = data[:4] == _PNG_MAGIC
+        is_png = data[:4] == _PNG_MAGIC_SHORT
         if not is_jpeg and not is_png:
             raise ImageValidationError(
                 "Unrecognised image format (expected JPEG or PNG magic bytes)"

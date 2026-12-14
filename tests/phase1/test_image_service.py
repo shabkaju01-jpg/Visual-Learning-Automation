@@ -67,7 +67,7 @@ def _make_provider(prompts_success: list[bool], png_bytes=None) -> MagicMock:
     provider.provider_name = "mock_provider"
     call_index = [0]
 
-    def _generate(prompt, index):
+    def _generate(prompt, index, timeout=90.0):
         idx = call_index[0]
         call_index[0] += 1
         if idx < len(prompts_success) and prompts_success[idx]:
@@ -350,6 +350,171 @@ class TestShortCircuitNoProvider(unittest.TestCase):
                 Path(tmp),
             )
         self.assertNotIn("image_generation_mode", result)
+
+
+# ---------------------------------------------------------------------------
+# Tests: Per-request timeout formula (R5-05)
+# ---------------------------------------------------------------------------
+
+class TestPerRequestTimeout(unittest.TestCase):
+
+    def test_budget_exhausted_before_first_image(self):
+        """With total_budget_secs=0, all prompts are marked generation_budget_exceeded."""
+        config = ImageGenerationConfig(
+            api_key="test-key",
+            model="gemini-nano-banana-3",
+            image_size="1K",
+            aspect_ratio="4:3",
+            max_retries=0,
+            request_timeout_secs=90,
+            total_timeout_secs=0,
+            budget_secs=0,
+        )
+        prompts = ["A", "B", "C"]
+        provider = _make_provider([True, True, True])
+        svc = ImageGenerationService(config=config)
+
+        with patch.object(svc, "_make_provider", return_value=provider):
+            with tempfile.TemporaryDirectory() as tmp:
+                result = svc.run(_build_request(prompts), Path(tmp))
+
+        budget_exceeded = [
+            img for img in result["manifest_data"]["images"]
+            if img.get("reason") == "generation_budget_exceeded"
+        ]
+        self.assertEqual(len(budget_exceeded), 3, "All 3 prompts should be budget_exceeded")
+        self.assertEqual(result["image_filenames"], [])
+
+    def test_budget_exhausted_after_one_image(self):
+        """Mock first image taking 200s, budget=210s → second image budget_exceeded."""
+        import time as _time_mod
+        config = ImageGenerationConfig(
+            api_key="test-key",
+            model="gemini-nano-banana-3",
+            image_size="1K",
+            aspect_ratio="4:3",
+            max_retries=0,
+            request_timeout_secs=90,
+            total_timeout_secs=210,
+            budget_secs=210,
+        )
+        prompts = ["A", "B"]
+        provider = _make_provider([True, True])
+        svc = ImageGenerationService(config=config)
+
+        # time.monotonic: start=0, first budget check=0 (ok), after first generate=200
+        # second budget check: elapsed=200, remaining=10, still > 0
+        # but we want second prompt to be budget_exceeded:
+        # make elapsed=211 on second budget check → remaining < 0
+        _calls = [0]
+        _times = [0.0, 0.0, 211.0, 211.0, 211.0]
+
+        def _fake_mono():
+            idx = _calls[0]
+            _calls[0] += 1
+            return _times[min(idx, len(_times) - 1)]
+
+        with patch.object(svc, "_make_provider", return_value=provider):
+            with patch.object(_time_mod, "monotonic", side_effect=_fake_mono):
+                with tempfile.TemporaryDirectory() as tmp:
+                    result = svc.run(_build_request(prompts), Path(tmp))
+
+        # First image may succeed, second should be budget_exceeded
+        budget_exceeded = [
+            img for img in result["manifest_data"]["images"]
+            if img.get("reason") == "generation_budget_exceeded"
+        ]
+        self.assertGreaterEqual(len(budget_exceeded), 1, "At least one image should be budget_exceeded")
+
+    def test_per_request_timeout_calculated_correctly(self):
+        """3 prompts, 60s budget, 0 elapsed for first prompt → min(config.timeout=90, 60/3=20) = 20s."""
+        import time as _time_mod
+        config = ImageGenerationConfig(
+            api_key="test-key",
+            model="gemini-nano-banana-3",
+            image_size="1K",
+            aspect_ratio="4:3",
+            max_retries=0,
+            request_timeout_secs=90,
+            total_timeout_secs=60,
+            budget_secs=60,
+        )
+        prompts = ["A", "B", "C"]
+        captured_timeouts = []
+
+        def _generate_capture(prompt, index, timeout=90.0):
+            captured_timeouts.append(timeout)
+            return _make_png()
+
+        provider = MagicMock()
+        provider.provider_name = "mock_provider"
+        provider.generate.side_effect = _generate_capture
+
+        svc = ImageGenerationService(config=config)
+
+        # All monotonic calls return 0.0 (no elapsed time), so:
+        # prompt 1: remaining_budget=60, remaining_prompts=3 → min(90, 60/3)=20
+        # prompt 2: remaining_budget=60, remaining_prompts=2 → min(90, 60/2)=30
+        # prompt 3: remaining_budget=60, remaining_prompts=1 → min(90, 60/1)=60 (capped at config 90)
+        with patch.object(svc, "_make_provider", return_value=provider):
+            with patch.object(_time_mod, "monotonic", return_value=0.0):
+                with tempfile.TemporaryDirectory() as tmp:
+                    svc.run(_build_request(prompts), Path(tmp))
+
+        self.assertEqual(len(captured_timeouts), 3)
+        # First prompt: 3 remaining, 60s budget → 60/3 = 20
+        self.assertAlmostEqual(captured_timeouts[0], 20.0, places=5,
+                               msg=f"First timeout: expected 20.0, got {captured_timeouts[0]}")
+        # Second prompt: 2 remaining, 60s budget → 60/2 = 30
+        self.assertAlmostEqual(captured_timeouts[1], 30.0, places=5,
+                               msg=f"Second timeout: expected 30.0, got {captured_timeouts[1]}")
+        # Third prompt: 1 remaining, 60s budget → min(90, 60/1) = 60
+        self.assertAlmostEqual(captured_timeouts[2], 60.0, places=5,
+                               msg=f"Third timeout: expected 60.0, got {captured_timeouts[2]}")
+
+    def test_timeout_respects_remaining_budget(self):
+        """1 prompt left, 10s remaining, config.timeout=60 → min(60, 10/1) = 10s timeout."""
+        import time as _time_mod
+        config = ImageGenerationConfig(
+            api_key="test-key",
+            model="gemini-nano-banana-3",
+            image_size="1K",
+            aspect_ratio="4:3",
+            max_retries=0,
+            request_timeout_secs=60,
+            total_timeout_secs=100,
+            budget_secs=100,
+        )
+        prompts = ["only one"]
+        captured_timeouts = []
+
+        def _generate_capture(prompt, index, timeout=60.0):
+            captured_timeouts.append(timeout)
+            return _make_png()
+
+        provider = MagicMock()
+        provider.provider_name = "mock_provider"
+        provider.generate.side_effect = _generate_capture
+
+        svc = ImageGenerationService(config=config)
+
+        # Monotonic: start=0, check for first prompt: elapsed=90 → remaining=10
+        _calls = [0]
+        _times = [0.0, 90.0]
+
+        def _fake_mono():
+            idx = _calls[0]
+            _calls[0] += 1
+            return _times[min(idx, len(_times) - 1)]
+
+        with patch.object(svc, "_make_provider", return_value=provider):
+            with patch.object(_time_mod, "monotonic", side_effect=_fake_mono):
+                with tempfile.TemporaryDirectory() as tmp:
+                    svc.run(_build_request(prompts), Path(tmp))
+
+        self.assertEqual(len(captured_timeouts), 1)
+        self.assertAlmostEqual(captured_timeouts[0], 10.0, places=5,
+                               msg=f"Expected timeout=10.0, got {captured_timeouts[0]}")
 
 
 if __name__ == "__main__":

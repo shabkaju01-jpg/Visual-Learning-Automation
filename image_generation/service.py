@@ -77,14 +77,16 @@ class ImageGenerationService:
         model = self._config.model if image_provider == "gemini" else None
 
         # Total budget guard
-        start_time = time.monotonic()
+        build_start_time = time.monotonic()
+        total_budget_secs = self._config.total_timeout_secs
         results: list[dict] = []
         image_filenames: list[str] = []
 
         for i, prompt in enumerate(prompts, start=1):
             # Check total budget before each call
-            elapsed = time.monotonic() - start_time
-            if elapsed > self._config.total_timeout_secs:
+            elapsed = time.monotonic() - build_start_time
+            remaining_budget = total_budget_secs - elapsed
+            if remaining_budget <= 0:
                 attempted_count = i - 1
                 logger.warning(
                     "Image generation total budget exceeded after %d image(s); "
@@ -105,8 +107,15 @@ class ImageGenerationService:
                     })
                 break
 
+            # Per-request timeout: share the remaining budget across remaining prompts
+            remaining_prompts = len(prompts) - (i - 1)
+            per_request_timeout = min(
+                float(self._config.request_timeout_secs),
+                remaining_budget / max(1, remaining_prompts),
+            )
+
             try:
-                raw = self._call_with_retry(provider, prompt, i)
+                raw = self._call_with_retry(provider, prompt, i, per_request_timeout)
                 ImageValidationService.validate(raw)
                 ext = "jpg" if raw[:3] == b"\xff\xd8\xff" else "png"
                 filename = f"illustration_{i}.{ext}"
@@ -223,7 +232,7 @@ class ImageGenerationService:
 
         raise ValueError(f"Unknown image_provider value: {image_provider!r}")
 
-    def _call_with_retry(self, provider, prompt: str, index: int) -> bytes:
+    def _call_with_retry(self, provider, prompt: str, index: int, timeout: float = 90.0) -> bytes:
         """Call provider.generate with exponential back-off for retryable errors.
 
         Retries on GeminiRateLimitError and GeminiTimeoutError only.
@@ -232,7 +241,7 @@ class ImageGenerationService:
         max_retries = self._config.max_retries
         for attempt in range(max_retries + 1):
             try:
-                return provider.generate(prompt, index)
+                return provider.generate(prompt, index, timeout=timeout)
             except GeminiRateLimitError:
                 if attempt == max_retries:
                     raise
