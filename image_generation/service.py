@@ -76,17 +76,15 @@ class ImageGenerationService:
         )
         model = self._config.model if image_provider == "gemini" else None
 
-        # Total budget guard
-        build_start_time = time.monotonic()
-        total_budget_secs = self._config.total_timeout_secs
+        # Total budget guard — compute one absolute deadline for the entire run
+        deadline = time.monotonic() + self._config.total_timeout_secs
         results: list[dict] = []
         image_filenames: list[str] = []
 
         for i, prompt in enumerate(prompts, start=1):
             # Check total budget before each call
-            elapsed = time.monotonic() - build_start_time
-            remaining_budget = total_budget_secs - elapsed
-            if remaining_budget <= 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 attempted_count = i - 1
                 logger.warning(
                     "Image generation total budget exceeded after %d image(s); "
@@ -111,11 +109,11 @@ class ImageGenerationService:
             remaining_prompts = len(prompts) - (i - 1)
             per_request_timeout = min(
                 float(self._config.request_timeout_secs),
-                remaining_budget / max(1, remaining_prompts),
+                max(0.1, deadline - time.monotonic()) / max(1, remaining_prompts),
             )
 
             try:
-                raw = self._call_with_retry(provider, prompt, i, per_request_timeout)
+                raw = self._call_with_retry(provider, prompt, i, per_request_timeout, deadline)
                 ImageValidationService.validate(raw)
                 ext = "jpg" if raw[:3] == b"\xff\xd8\xff" else "png"
                 filename = f"illustration_{i}.{ext}"
@@ -232,11 +230,13 @@ class ImageGenerationService:
 
         raise ValueError(f"Unknown image_provider value: {image_provider!r}")
 
-    def _call_with_retry(self, provider, prompt: str, index: int, timeout: float = 90.0) -> bytes:
+    def _call_with_retry(self, provider, prompt: str, index: int, timeout: float = 90.0, deadline: float | None = None) -> bytes:
         """Call provider.generate with exponential back-off for retryable errors.
 
         Retries on GeminiRateLimitError and GeminiTimeoutError only.
         Backoff: min(2**attempt, 60) seconds (1s, 2s, 4s for attempts 0, 1, 2).
+        The deadline (absolute monotonic timestamp) is enforced before every sleep
+        and before every retry attempt.
         """
         max_retries = self._config.max_retries
         for attempt in range(max_retries + 1):
@@ -250,7 +250,18 @@ class ImageGenerationService:
                     "Rate limit on image %d (attempt %d/%d); retrying in %ds",
                     index, attempt + 1, max_retries + 1, sleep_secs,
                 )
-                time.sleep(sleep_secs)
+                # Enforce deadline before sleeping
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise GeminiTimeoutError("Generation deadline exceeded during retry backoff")
+                    actual_sleep = min(sleep_secs, remaining)
+                else:
+                    actual_sleep = sleep_secs
+                time.sleep(actual_sleep)
+                # Re-check deadline after waking
+                if deadline is not None and deadline - time.monotonic() <= 0:
+                    raise GeminiTimeoutError("Generation deadline exceeded after backoff sleep")
             except GeminiTimeoutError:
                 if attempt == max_retries:
                     raise
@@ -259,7 +270,18 @@ class ImageGenerationService:
                     "Timeout on image %d (attempt %d/%d); retrying in %ds",
                     index, attempt + 1, max_retries + 1, sleep_secs,
                 )
-                time.sleep(sleep_secs)
+                # Enforce deadline before sleeping
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise GeminiTimeoutError("Generation deadline exceeded during retry backoff")
+                    actual_sleep = min(sleep_secs, remaining)
+                else:
+                    actual_sleep = sleep_secs
+                time.sleep(actual_sleep)
+                # Re-check deadline after waking
+                if deadline is not None and deadline - time.monotonic() <= 0:
+                    raise GeminiTimeoutError("Generation deadline exceeded after backoff sleep")
             except (GeminiBillingError, GeminiAuthError, GeminiAPIError, ManualImageError):
                 raise  # non-retryable
 

@@ -4,7 +4,7 @@
 **Phase:** 1 — Gemini Image Generation
 **Technology stack:** Python 3.11+, `google-genai` SDK (optional), `local_builder.py` HTTP server
 **Date:** 2025-07
-**Revision:** 6 — Wave 1: correct API surface selection (Gemini Developer API, `gemini-nano-banana-3`, `genai.Client(api_key=...)`, `google-genai>=3.9,<4`)
+**Revision:** 7 — R7: validation connected to Pillow decode, `budget_secs` removed, deadline enforced in retry backoff, fixtures corrected
 
 ---
 

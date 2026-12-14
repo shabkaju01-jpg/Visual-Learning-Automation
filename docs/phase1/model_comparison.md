@@ -2,6 +2,7 @@
 
 **Research revision:** 6 — Wave 1, API architecture decision  
 **Verification date:** 2025-07-15  
+**Live verification status:** UNVERIFIED — model availability not confirmed with live API call (Revision 7)  
 **Sources:**
 - `https://aistudio.google.com/docs/models` — model index with lifecycle badges  
 - `https://aistudio.google.com/docs/image-generation` — model selection section  

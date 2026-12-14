@@ -7,7 +7,6 @@ No real network calls or file-system side effects outside of tmp dirs.
 from __future__ import annotations
 
 import base64
-import struct
 import sys
 import tempfile
 import unittest
@@ -22,6 +21,7 @@ from image_generation.config import ImageGenerationConfig
 from image_generation.exceptions import (
     GeminiAPIError,
     GeminiRateLimitError,
+    GeminiTimeoutError,
     ImageGenerationError,
 )
 from image_generation.service import ImageGenerationService
@@ -46,17 +46,21 @@ def _make_config(api_key: str | None = "test-key") -> ImageGenerationConfig:
 
 
 def _make_png(size: int = _MIN_SIZE) -> bytes:
-    """Return bytes that pass ImageValidationService.validate() — PNG magic + correct dimensions."""
-    magic = b"\x89PNG\r\n\x1a\n"
-    # Minimal IHDR: 256×256
-    ihdr_data = struct.pack(">IIBBBBB", 256, 256, 8, 2, 0, 0, 0)
-    ihdr_len = struct.pack(">I", len(ihdr_data))
-    ihdr_crc = b"\x00\x00\x00\x00"
-    ihdr = ihdr_len + b"IHDR" + ihdr_data + ihdr_crc
-    header = magic + ihdr
-    if len(header) < size:
-        header = header + b"\x00" * (size - len(header))
-    return header
+    """Return a genuine decodable PNG (Pillow-generated) padded to at least *size* bytes.
+
+    Uses Pillow to generate a real 300×300 RGB image so it passes
+    ImageValidationService.validate() which now performs full Pillow decode.
+    """
+    from PIL import Image
+    from io import BytesIO
+    buf = BytesIO()
+    img = Image.new("RGB", (300, 300), color=(72, 199, 142))
+    img.save(buf, format="PNG")
+    data = buf.getvalue()
+    if len(data) < size:
+        # Pad by appending trailing null bytes; Pillow ignores trailing data after IEND.
+        data = data + b"\x00" * (size - len(data))
+    return data
 
 
 def _make_provider(prompts_success: list[bool], png_bytes=None) -> MagicMock:
@@ -368,7 +372,6 @@ class TestPerRequestTimeout(unittest.TestCase):
             max_retries=0,
             request_timeout_secs=90,
             total_timeout_secs=0,
-            budget_secs=0,
         )
         prompts = ["A", "B", "C"]
         provider = _make_provider([True, True, True])
@@ -396,7 +399,6 @@ class TestPerRequestTimeout(unittest.TestCase):
             max_retries=0,
             request_timeout_secs=90,
             total_timeout_secs=210,
-            budget_secs=210,
         )
         prompts = ["A", "B"]
         provider = _make_provider([True, True])
@@ -437,7 +439,6 @@ class TestPerRequestTimeout(unittest.TestCase):
             max_retries=0,
             request_timeout_secs=90,
             total_timeout_secs=60,
-            budget_secs=60,
         )
         prompts = ["A", "B", "C"]
         captured_timeouts = []
@@ -483,7 +484,6 @@ class TestPerRequestTimeout(unittest.TestCase):
             max_retries=0,
             request_timeout_secs=60,
             total_timeout_secs=100,
-            budget_secs=100,
         )
         prompts = ["only one"]
         captured_timeouts = []
@@ -515,6 +515,225 @@ class TestPerRequestTimeout(unittest.TestCase):
         self.assertEqual(len(captured_timeouts), 1)
         self.assertAlmostEqual(captured_timeouts[0], 10.0, places=5,
                                msg=f"Expected timeout=10.0, got {captured_timeouts[0]}")
+
+
+# ---------------------------------------------------------------------------
+# Tests: Fix 2 — GEMINI_IMAGE_TOTAL_TIMEOUT_SECS controls deadline
+# ---------------------------------------------------------------------------
+
+class TestTotalTimeoutEnvVar(unittest.TestCase):
+
+    def test_total_timeout_env_var_controls_deadline(self):
+        """GEMINI_IMAGE_TOTAL_TIMEOUT_SECS=5 → config.total_timeout_secs == 5."""
+        import os
+        from image_generation.config import _load_config
+        with patch.dict(os.environ, {"GEMINI_IMAGE_TOTAL_TIMEOUT_SECS": "5"}, clear=False):
+            config = _load_config()
+        self.assertEqual(config.total_timeout_secs, 5)
+
+    def test_total_timeout_default_is_240(self):
+        """Without env var set, default total_timeout_secs == 240."""
+        import os
+        from image_generation.config import _load_config
+        env = {k: v for k, v in os.environ.items() if k != "GEMINI_IMAGE_TOTAL_TIMEOUT_SECS"}
+        with patch.dict(os.environ, env, clear=True):
+            config = _load_config()
+        self.assertEqual(config.total_timeout_secs, 240)
+
+
+# ---------------------------------------------------------------------------
+# Tests: Fix 3 — Deadline enforced across retry backoff
+# ---------------------------------------------------------------------------
+
+class TestDeadlineEnforcedDuringRetry(unittest.TestCase):
+
+    def test_budget_exhausted_during_retry_backoff(self):
+        """Deadline expires during backoff sleep → no further SDK calls, GeminiTimeoutError raised.
+
+        The image result is marked 'failed' (not generation_budget_exceeded) because the
+        exception propagates from _call_with_retry and is caught by ImageGenerationError handler.
+        """
+        import time as _time_mod
+        config = ImageGenerationConfig(
+            api_key="test-key",
+            model="gemini-nano-banana-3",
+            image_size="1K",
+            aspect_ratio="4:3",
+            max_retries=2,  # allow retries
+            request_timeout_secs=90,
+            total_timeout_secs=100,
+        )
+        prompts = ["A"]
+        call_count = [0]
+
+        def _generate_rate_limit(prompt, index, timeout=90.0):
+            call_count[0] += 1
+            raise GeminiRateLimitError("rate limited")
+
+        provider = MagicMock()
+        provider.provider_name = "mock_provider"
+        provider.generate.side_effect = _generate_rate_limit
+
+        svc = ImageGenerationService(config=config)
+
+        # Monotonic sequence:
+        # [0] = deadline computation: deadline = 0.0 + 100 = 100.0
+        # [1] = budget check: 100.0 - 0.0 = 100.0 > 0  → OK
+        # [2] = per_request_timeout: 100.0 - 0.0 = 100.0 → 100.0 / 1 = 100 (capped at 90)
+        # [3] = after first rate-limit: remaining check before sleep: 100.0 - 999.0 = -899 ≤ 0
+        #   → GeminiTimeoutError raised (deadline exceeded during retry backoff)
+        _calls = [0]
+        _times = [0.0, 0.0, 0.0, 999.0, 999.0]
+
+        def _fake_mono():
+            idx = _calls[0]
+            _calls[0] += 1
+            return _times[min(idx, len(_times) - 1)]
+
+        slept = []
+        with patch.object(svc, "_make_provider", return_value=provider):
+            with patch.object(_time_mod, "monotonic", side_effect=_fake_mono):
+                with patch.object(_time_mod, "sleep", side_effect=lambda s: slept.append(s)):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        result = svc.run(_build_request(prompts), Path(tmp))
+
+        # Only one SDK call was made (before deadline expired during backoff)
+        self.assertEqual(call_count[0], 1, "Only 1 SDK call should have been made before deadline expired")
+        # No sleep was called (deadline expired before sleeping)
+        self.assertEqual(slept, [], "time.sleep should not have been called when deadline already expired")
+        # The image is marked failed
+        images = result["manifest_data"]["images"]
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0]["status"], "failed")
+
+    def test_backoff_capped_to_remaining_budget(self):
+        """2s remaining, 8s backoff → time.sleep called with ≤ 2s."""
+        import time as _time_mod
+        config = ImageGenerationConfig(
+            api_key="test-key",
+            model="gemini-nano-banana-3",
+            image_size="1K",
+            aspect_ratio="4:3",
+            max_retries=3,  # allow retries so we reach sleep
+            request_timeout_secs=90,
+            total_timeout_secs=100,
+        )
+        prompts = ["A"]
+        call_count = [0]
+
+        def _generate_rate_limit(prompt, index, timeout=90.0):
+            call_count[0] += 1
+            if call_count[0] == 1:
+                raise GeminiRateLimitError("rate limited")
+            return _make_png()
+
+        provider = MagicMock()
+        provider.provider_name = "mock_provider"
+        provider.generate.side_effect = _generate_rate_limit
+
+        svc = ImageGenerationService(config=config)
+
+        # Monotonic sequence:
+        # [0] deadline = 0.0 + 100 = 100.0
+        # [1] budget check: 100.0 - 0.0 > 0 → OK
+        # [2] per_request_timeout calc: 100.0 - 0.0 = 100 → min(90, 100) = 90
+        # After first generate (rate limit), attempt=0, sleep_secs = min(2^0, 60) = 1
+        # [3] deadline check before sleep: 100.0 - 98.0 = 2.0 > 0
+        #   actual_sleep = min(1, 2.0) = 1.0  (not capped here since backoff=1 < remaining=2)
+        # Let's use attempt=2 (sleep_secs = min(2^2,60)=4) but remaining=2:
+        # For that we need: generate called twice, fails both times with rate-limit
+        # attempt 0: sleep_secs=1, remaining=5 → sleep 1
+        # attempt 1: sleep_secs=2, remaining=5 → sleep 2
+        # attempt 2: sleep_secs=4, remaining=2 → sleep min(4,2)=2 ← this is the cap
+        # Schedule monotonic:
+        # [0] deadline = 0.0 + 100 = 100.0
+        # [1] budget check: 100.0 - 0.0 = 100 > 0
+        # [2] per_request_timeout: 100.0 - 0.0 = 100 → min(90, 100) = 90
+        # [3] before sleep attempt 0: remaining = 100.0 - 95.0 = 5.0; sleep min(1,5)=1
+        # [4] after sleep attempt 0: 100.0 - 95.0 = 5.0 > 0 → continue
+        # [5] before sleep attempt 1: remaining = 100.0 - 95.0 = 5.0; sleep min(2,5)=2
+        # [6] after sleep attempt 1: 100.0 - 95.0 = 5.0 > 0 → continue
+        # [7] before sleep attempt 2: remaining = 100.0 - 98.0 = 2.0; sleep min(4,2)=2 ← cap
+        # [8] after sleep attempt 2: 100.0 - 98.0 = 2.0 > 0 → continue → generate succeeds
+
+        # make generate fail 3 times then succeed
+        call_count[0] = 0
+
+        def _generate_fail_3(prompt, index, timeout=90.0):
+            call_count[0] += 1
+            if call_count[0] <= 3:
+                raise GeminiRateLimitError("rate limited")
+            return _make_png()
+
+        provider.generate.side_effect = _generate_fail_3
+
+        _calls = [0]
+        # [0]=0, [1]=0, [2]=0, [3]=95, [4]=95, [5]=95, [6]=95, [7]=98, [8]=98, [9+]=98
+        _times = [0.0, 0.0, 0.0, 95.0, 95.0, 95.0, 95.0, 98.0, 98.0, 98.0]
+
+        def _fake_mono():
+            idx = _calls[0]
+            _calls[0] += 1
+            return _times[min(idx, len(_times) - 1)]
+
+        slept = []
+        with patch.object(svc, "_make_provider", return_value=provider):
+            with patch.object(_time_mod, "monotonic", side_effect=_fake_mono):
+                with patch.object(_time_mod, "sleep", side_effect=lambda s: slept.append(s)):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        svc.run(_build_request(prompts), Path(tmp))
+
+        self.assertGreater(len(slept), 0, "Expected at least one sleep call")
+        # The last sleep before deadline cap: remaining=2, backoff=4 → sleep 2
+        self.assertLessEqual(slept[-1], 2.0 + 0.001,
+                             f"Last sleep should be capped to remaining budget ≤2s, got {slept[-1]}")
+
+    def test_no_sdk_call_after_deadline(self):
+        """Deadline already expired at start of second image → provider.generate called exactly once."""
+        import time as _time_mod
+        config = ImageGenerationConfig(
+            api_key="test-key",
+            model="gemini-nano-banana-3",
+            image_size="1K",
+            aspect_ratio="4:3",
+            max_retries=0,
+            request_timeout_secs=90,
+            total_timeout_secs=100,
+        )
+        prompts = ["A", "B"]
+
+        provider = MagicMock()
+        provider.provider_name = "mock_provider"
+        provider.generate.return_value = _make_png()
+
+        svc = ImageGenerationService(config=config)
+
+        # Monotonic:
+        # [0] deadline = 0.0 + 100 = 100.0
+        # [1] first prompt budget check: 100.0 - 0.0 = 100 > 0 → OK
+        # [2] first prompt per_request_timeout: 100.0 - 0.0 = 100 → min(90, 100/2)=50
+        # [3] second prompt budget check: 100.0 - 999.0 = -899 ≤ 0 → budget exceeded
+        _calls = [0]
+        _times = [0.0, 0.0, 0.0, 999.0, 999.0]
+
+        def _fake_mono():
+            idx = _calls[0]
+            _calls[0] += 1
+            return _times[min(idx, len(_times) - 1)]
+
+        with patch.object(svc, "_make_provider", return_value=provider):
+            with patch.object(_time_mod, "monotonic", side_effect=_fake_mono):
+                with tempfile.TemporaryDirectory() as tmp:
+                    result = svc.run(_build_request(prompts), Path(tmp))
+
+        # Only 1 SDK call (for the first image)
+        self.assertEqual(provider.generate.call_count, 1,
+                         f"Expected 1 SDK call, got {provider.generate.call_count}")
+        # First image succeeds, second is budget_exceeded
+        images = result["manifest_data"]["images"]
+        self.assertEqual(images[0]["status"], "ok")
+        self.assertEqual(images[1]["status"], "failed")
+        self.assertEqual(images[1]["reason"], "generation_budget_exceeded")
 
 
 if __name__ == "__main__":

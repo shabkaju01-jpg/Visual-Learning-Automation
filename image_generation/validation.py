@@ -107,9 +107,10 @@ def validate_image_bytes(data: bytes, min_bytes: int = 1024) -> tuple[int, int]:
         # Re-open after verify() (verify() exhausts the stream)
         try:
             img2 = Image.open(BytesIO(data))
+            img2.load()  # force full decode — catches truncated JPEGs verify() misses
             w, h = img2.size
         except Exception as exc:
-            raise ImageValidationError(f"Image cannot be reopened after verify: {exc}") from exc
+            raise ImageValidationError(f"Image cannot be fully decoded: {exc}") from exc
 
         # 6. Zero-dimension check (Pillow path only)
         if w == 0 or h == 0:
@@ -138,55 +139,26 @@ class ImageValidationService:
     """Validates image bytes for format, size, and minimum pixel dimensions."""
 
     @classmethod
-    def validate(cls, data: bytes) -> None:
-        """Validate image bytes.
+    def validate(cls, data: bytes) -> tuple[int, int]:
+        """Full validation: magic bytes, minimum size, and full decode.
 
-        Checks (in order):
-        1. Magic bytes — JPEG or PNG.
-        2. Minimum size — at least 4096 bytes.
-        3. Pixel dimensions — at least 128×128 (when determinable).
+        Delegates to validate_image_bytes() which performs Pillow full decode
+        (or pure-Python structural check fallback when Pillow is absent).
+        Returns (width, height). Raises ImageValidationError on failure.
 
         Parameters
         ----------
         data : bytes
             Raw image bytes to validate.
 
+        Returns
+        -------
+        tuple[int, int]
+            (width, height) of the image; (0, 0) when Pillow is unavailable.
+
         Raises
         ------
         ImageValidationError
             If any check fails.
         """
-        # 1. Magic bytes
-        is_jpeg = data[:3] == _JPEG_MAGIC
-        is_png = data[:4] == _PNG_MAGIC_SHORT
-        if not is_jpeg and not is_png:
-            raise ImageValidationError(
-                "Unrecognised image format (expected JPEG or PNG magic bytes)"
-            )
-
-        # 2. Minimum size
-        if len(data) < _MIN_SIZE_BYTES:
-            raise ImageValidationError(
-                f"Image too small ({len(data)} bytes); minimum is {_MIN_SIZE_BYTES} bytes"
-            )
-
-        # 3. Pixel dimensions
-        try:
-            if is_jpeg:
-                dims = _extract_jpeg_dimensions(data)
-            else:
-                dims = _extract_png_dimensions(data)
-        except Exception as exc:
-            logger.warning("Dimension extraction failed (%s); skipping dimension check", exc)
-            return
-
-        if dims is None:
-            logger.warning("Could not extract image dimensions; skipping dimension check")
-            return
-
-        width, height = dims
-        if width < _MIN_DIMENSION or height < _MIN_DIMENSION:
-            raise ImageValidationError(
-                f"Image dimensions too small ({width}×{height}); "
-                f"minimum is {_MIN_DIMENSION}×{_MIN_DIMENSION}"
-            )
+        return validate_image_bytes(data, min_bytes=_MIN_SIZE_BYTES)

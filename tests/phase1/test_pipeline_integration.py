@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import json
-import struct
 import sys
 import unittest
 import urllib.error
@@ -48,15 +47,15 @@ def _post(path: str, payload: dict) -> tuple[int, dict]:
 
 
 def _make_png(size: int = _MIN_SIZE) -> bytes:
-    magic = b"\x89PNG\r\n\x1a\n"
-    ihdr_data = struct.pack(">IIBBBBB", 256, 256, 8, 2, 0, 0, 0)
-    ihdr_len = struct.pack(">I", len(ihdr_data))
-    ihdr_crc = b"\x00\x00\x00\x00"
-    ihdr = ihdr_len + b"IHDR" + ihdr_data + ihdr_crc
-    header = magic + ihdr
-    if len(header) < size:
-        header = header + b"\x00" * (size - len(header))
-    return header
+    from PIL import Image
+    from io import BytesIO
+    buf = BytesIO()
+    img = Image.new("RGB", (300, 300), color=(72, 199, 142))
+    img.save(buf, format="PNG")
+    data = buf.getvalue()
+    if len(data) < size:
+        data = data + b"\x00" * (size - len(data))
+    return data
 
 
 def _base64_png(size: int = _MIN_SIZE) -> str:

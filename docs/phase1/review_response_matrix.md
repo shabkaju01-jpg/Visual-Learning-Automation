@@ -51,3 +51,20 @@ The following claims from the feasibility research could not be directly confirm
 | `gemini-2.5-flash-image` current pricing (~$0.039/image) | `model_comparison.md`, `cost_and_limitations.md` | `https://aistudio.google.com/docs/pricing` |
 | Exact pixel dimensions for non-square aspect ratios at each `image_size` tier | `gemini_api_feasibility.md` Â§9 | `https://aistudio.google.com/docs/image-generation` |
 | Complete list of 180+ supported countries | `cost_and_limitations.md` | `https://aistudio.google.com/docs/available-regions` |
+
+
+---
+
+## Revision 7 — R6 Final Corrections
+
+**Review:** ChatGPT Revision 6 implementation findings  
+**Date:** 2025-07  
+**Branch:** phase/1-gemini-integration
+
+| Finding | Description | File changed | Function / class | Test name | Test result | Status |
+|---|---|---|---|---|---|---|
+| Fix-1 | ImageValidationService.validate() not connected to alidate_image_bytes(); Pillow decode not invoked on production path | image_generation/validation.py | ImageValidationService.validate | TestPillowGeneratedFixtures::test_corrupt_png_raises_validation_error, TestPillowGeneratedFixtures::test_truncated_jpeg_raises_validation_error, TestPillowGeneratedFixtures::test_valid_png_fixture_passes_validation, TestPillowGeneratedFixtures::test_valid_jpeg_fixture_passes_validation | **32 passed** (	est_image_validation.py) | **RESOLVED** |
+| Fix-2 | udget_secs / VLAS_IMAGE_BUDGET_SECONDS duplicate config alongside 	otal_timeout_secs; default was 300 (too close to 300s build budget) | image_generation/config.py | ImageGenerationConfig, _load_config | TestTotalTimeoutEnvVar::test_total_timeout_env_var_controls_deadline, TestTotalTimeoutEnvVar::test_total_timeout_default_is_240 | **25 passed** (	est_image_service.py) | **RESOLVED** |
+| Fix-3 | Retry backoff sleep not bounded by deadline; combined retries and sleep could exceed total budget | image_generation/service.py | ImageGenerationService._call_with_retry | TestDeadlineEnforcedDuringRetry::test_budget_exhausted_during_retry_backoff, TestDeadlineEnforcedDuringRetry::test_backoff_capped_to_remaining_budget, TestDeadlineEnforcedDuringRetry::test_no_sdk_call_after_deadline | **25 passed** (	est_image_service.py) | **RESOLVED** |
+| Fix-4 | Synthetic JPEG/PNG test fixtures fail Pillow decode; 	est_valid_jpeg_with_pillow failing with real Pillow | 	ests/phase1/test_image_validation.py, 	ests/phase1/test_image_service.py, 	ests/phase1/test_pipeline_integration.py | _make_png, _make_jpeg, _make_valid_jpeg, _make_valid_png | TestPillowGeneratedFixtures::* (6 tests), TestManualImageProvider::test_manual_service_run_produces_manual_mode, TestPipelineIntegration::test_manual_valid_png_produces_illustration_images | **32+25+10 passed** | **RESOLVED** |
+| Wave-5 | Gemini API live verification undocumented; no procedure to verify model availability | docs/phase1/gemini_api_feasibility.md, docs/phase1/model_comparison.md | — | — (documented as KI-R7-1 deployment blocker) | Live verification PENDING | **DOCUMENTED** |

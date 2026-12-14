@@ -24,52 +24,96 @@ _MIN_SIZE = 4096
 
 
 def _make_png(size: int = _MIN_SIZE) -> bytes:
-    """Return a byte string with valid PNG magic bytes, padded to at least *size* bytes."""
-    magic = b"\x89PNG\r\n\x1a\n"
-    # Build a minimal IHDR so dimension extraction works (width=256, height=256)
-    width = 256
-    height = 256
-    bit_depth = 8
-    color_type = 2  # RGB
-    ihdr_data = struct.pack(">IIBBBBB", width, height, bit_depth, color_type, 0, 0, 0)
-    ihdr_len = struct.pack(">I", len(ihdr_data))
-    ihdr_crc = b"\x00\x00\x00\x00"  # CRC not checked by validator
-    ihdr = ihdr_len + b"IHDR" + ihdr_data + ihdr_crc
-    # PNG signature (8) + IHDR length (4) + "IHDR" (4) + data (13) + CRC (4) = 33 bytes
-    header = magic + ihdr
-    if len(header) < size:
-        header = header + b"\x00" * (size - len(header))
-    return header
+    """Return a genuine decodable PNG (Pillow-generated) padded to at least *size* bytes.
+
+    Uses a 300×300 RGB image — large enough to exceed 4096 bytes naturally for PNG,
+    with trailing null-byte padding if still needed.
+    """
+    from PIL import Image
+    from io import BytesIO
+    buf = BytesIO()
+    img = Image.new("RGB", (300, 300), color=(72, 199, 142))
+    img.save(buf, format="PNG")
+    data = buf.getvalue()
+    if len(data) < size:
+        # Pad with trailing null bytes; Pillow ignores trailing data after IEND
+        data = data + b"\x00" * (size - len(data))
+    return data
 
 
 def _make_jpeg(size: int = _MIN_SIZE) -> bytes:
-    """Return a byte string with valid JPEG magic bytes, padded to at least *size* bytes."""
-    # JPEG SOI + minimal APP0 marker + SOF0 with 256x256 dimensions
-    soi = b"\xff\xd8\xff"
-    # Fake APP0 segment (length 16 to skip over it)
-    app0 = b"\xe0" + struct.pack(">H", 16) + b"\x00" * 14
-    # SOF0 marker: 0xFFC0
-    # Layout: 0xFF 0xC0 | length(2) | precision(1) | height(2) | width(2) | components(1)
-    sof_data = struct.pack(">BHHB", 8, 256, 256, 3)  # precision=8, h=256, w=256, 3 components
-    sof_len = struct.pack(">H", 2 + len(sof_data))  # length includes itself (2 bytes)
-    sof = b"\xff\xc0" + sof_len + sof_data
-    header = soi + app0 + sof
-    if len(header) < size:
-        header = header + b"\x00" * (size - len(header))
-    return header
+    """Return a genuine decodable JPEG (Pillow-generated) of at least *size* bytes.
+
+    Uses a 300×300 RGB image with varied pixel data so JPEG compression
+    does not reduce it below the minimum size.
+    """
+    from PIL import Image
+    from io import BytesIO
+    buf = BytesIO()
+    # Create a gradient image (non-solid-color) to prevent extreme JPEG compression
+    img = Image.new("RGB", (300, 300))
+    pixels = [((i * 3) % 256, (j * 5) % 256, (i + j) % 256)
+              for j in range(300) for i in range(300)]
+    img.putdata(pixels)
+    img.save(buf, format="JPEG", quality=85)
+    data = buf.getvalue()
+    assert len(data) >= size, f"JPEG fixture too small: {len(data)} < {size}"
+    return data
+
+
+def _make_valid_jpeg(width=300, height=300) -> bytes:
+    """Return a genuine Pillow-generated JPEG with varied pixels (large enough for min size)."""
+    from PIL import Image
+    from io import BytesIO
+    buf = BytesIO()
+    # Use gradient pixels to prevent extreme JPEG compression
+    img = Image.new("RGB", (width, height))
+    pixels = [((i * 3) % 256, (j * 5) % 256, (i + j) % 256)
+              for j in range(height) for i in range(width)]
+    img.putdata(pixels)
+    img.save(buf, format="JPEG", quality=85)
+    return buf.getvalue()
+
+
+def _make_valid_png(width=300, height=300) -> bytes:
+    """Return a genuine Pillow-generated PNG."""
+    from PIL import Image
+    from io import BytesIO
+    buf = BytesIO()
+    img = Image.new("RGB", (width, height), color=(72, 199, 142))
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_corrupt_png() -> bytes:
+    """Return a PNG with valid magic but corrupt middle bytes (Pillow will reject it)."""
+    data = _make_valid_png()
+    return data[:50] + b"\x00" * 100 + data[150:]
+
+
+def _make_truncated_png() -> bytes:
+    """Return a PNG cut off before IEND chunk (Pillow will reject it)."""
+    data = _make_valid_png()
+    return data[:-20]  # cut off IEND chunk
+
+
+def _make_truncated_jpeg() -> bytes:
+    """Return a JPEG cut off before EOI marker (Pillow will reject it)."""
+    data = _make_valid_jpeg()
+    return data[:-4]  # cut off EOI region
 
 
 class TestValidPNG(unittest.TestCase):
     def test_valid_png_passes(self):
-        """Valid PNG magic bytes + ≥ 4096 bytes → no exception."""
+        """Real Pillow-generated PNG (200×200) + ≥ 4096 bytes → no exception."""
         data = _make_png(_MIN_SIZE)
         # Should not raise
         ImageValidationService.validate(data)
 
-    def test_valid_png_exact_minimum_size(self):
-        """Exactly 4096 bytes with PNG magic → passes."""
+    def test_valid_png_minimum_size_met(self):
+        """Pillow PNG is at least 4096 bytes after padding → passes."""
         data = _make_png(_MIN_SIZE)
-        self.assertEqual(len(data), _MIN_SIZE)
+        self.assertGreaterEqual(len(data), _MIN_SIZE)
         ImageValidationService.validate(data)
 
     def test_valid_png_larger_passes(self):
@@ -80,13 +124,14 @@ class TestValidPNG(unittest.TestCase):
 
 class TestValidJPEG(unittest.TestCase):
     def test_valid_jpeg_passes(self):
-        """Valid JPEG magic bytes + ≥ 4096 bytes → no exception."""
+        """Real Pillow-generated JPEG (200×200) + ≥ 4096 bytes → no exception."""
         data = _make_jpeg(_MIN_SIZE)
         ImageValidationService.validate(data)
 
-    def test_valid_jpeg_exact_minimum_size(self):
+    def test_valid_jpeg_minimum_size_met(self):
+        """Pillow JPEG is at least 4096 bytes → passes."""
         data = _make_jpeg(_MIN_SIZE)
-        self.assertEqual(len(data), _MIN_SIZE)
+        self.assertGreaterEqual(len(data), _MIN_SIZE)
         ImageValidationService.validate(data)
 
 
@@ -221,14 +266,23 @@ class TestValidateImageBytesWithPillow(unittest.TestCase):
         self.assertEqual(result, (1, 1))
 
     def test_valid_jpeg_with_pillow(self):
-        """Real minimal JPEG bytes, Pillow available → returns (width, height)."""
+        """Real Pillow-generated JPEG, Pillow available → returns (width, height)."""
         from image_generation.validation import validate_image_bytes
-        jpeg = _make_real_jpeg(padded_to=1024)
-        result = validate_image_bytes(jpeg)
+        from PIL import Image
+        from io import BytesIO
+        # Use a gradient 10×10 image — small enough to test dimensions without min-size
+        buf = BytesIO()
+        img = Image.new("RGB", (10, 10))
+        pixels = [((i * 3) % 256, (j * 5) % 256, (i + j) % 256)
+                  for j in range(10) for i in range(10)]
+        img.putdata(pixels)
+        img.save(buf, format="JPEG", quality=85)
+        jpeg = buf.getvalue()
+        # Pass min_bytes=100 (smaller than 1024 default) to test decode path in isolation
+        result = validate_image_bytes(jpeg, min_bytes=100)
         self.assertIsInstance(result, tuple)
         self.assertEqual(len(result), 2)
-        # dimensions are 1x1
-        self.assertEqual(result, (1, 1))
+        self.assertEqual(result, (10, 10))
 
     def test_corrupt_png_valid_header(self):
         """PNG magic + truncated body (no IEND) → ImageValidationError."""
@@ -364,6 +418,83 @@ class TestValidateImageBytesEdgeCases(unittest.TestCase):
         with self.assertRaises(ImageValidationError) as ctx:
             validate_image_bytes(b"GIF89a" + b"\x00" * 1024)
         self.assertIn("PNG or JPEG", str(ctx.exception))
+
+
+# ---------------------------------------------------------------------------
+# Tests: Fix 4 — Pillow-generated genuine fixtures
+# ---------------------------------------------------------------------------
+
+class TestPillowGeneratedFixtures(unittest.TestCase):
+    """Verify that the Pillow-generated fixture helpers produce real images
+    that pass and that corrupt fixtures fail Pillow decode."""
+
+    def setUp(self):
+        try:
+            from PIL import Image  # noqa
+        except ImportError:
+            self.skipTest("Pillow not installed")
+
+    def test_valid_png_fixture_passes_validation(self):
+        """Pillow-generated 300×300 PNG passes ImageValidationService.validate()."""
+        data = _make_valid_png()
+        # Ensure it's large enough (300×300 PNG should exceed 4096 bytes after padding)
+        if len(data) < _MIN_SIZE:
+            data = data + b"\x00" * (_MIN_SIZE - len(data))
+        ImageValidationService.validate(data)
+
+    def test_valid_jpeg_fixture_passes_validation(self):
+        """Pillow-generated 400×400 JPEG passes ImageValidationService.validate()."""
+        data = _make_valid_jpeg()
+        # Ensure it's large enough (400×400 q95 JPEG easily exceeds 4096 bytes)
+        self.assertGreaterEqual(len(data), _MIN_SIZE,
+                                f"JPEG fixture too small: {len(data)} bytes")
+        ImageValidationService.validate(data)
+
+    def test_corrupt_png_raises_validation_error(self):
+        """Corrupt PNG (valid magic, corrupted body) → ImageValidationError."""
+        data = _make_corrupt_png()
+        with self.assertRaises(ImageValidationError):
+            ImageValidationService.validate(data)
+
+    def test_truncated_png_raises_validation_error(self):
+        """Truncated PNG (missing IEND) → ImageValidationError."""
+        data = _make_truncated_png()
+        # Must be large enough to pass the size check; pad if needed
+        if len(data) < _MIN_SIZE:
+            data = data + b"\x00" * (_MIN_SIZE - len(data))
+        # Ensure it starts with PNG magic
+        self.assertTrue(data[:8] == b"\x89PNG\r\n\x1a\n", "fixture must start with PNG magic")
+        with self.assertRaises(ImageValidationError):
+            ImageValidationService.validate(data)
+
+    def test_truncated_jpeg_raises_validation_error(self):
+        """Truncated JPEG (missing EOI) → ImageValidationError."""
+        from PIL import Image
+        from io import BytesIO
+        # Generate a large-enough gradient JPEG then truncate it
+        buf = BytesIO()
+        img = Image.new("RGB", (300, 300))
+        pixels = [((i * 3) % 256, (j * 5) % 256, (i + j) % 256)
+                  for j in range(300) for i in range(300)]
+        img.putdata(pixels)
+        img.save(buf, format="JPEG", quality=85)
+        data = buf.getvalue()
+        truncated = data[:-4]  # cut off EOI region
+        with self.assertRaises(ImageValidationError):
+            ImageValidationService.validate(truncated)
+
+    def test_corrupt_fixtures_verified_before_use(self):
+        """Confirm that corrupt fixtures are genuinely undecodable by Pillow."""
+        from PIL import Image
+        from io import BytesIO
+
+        corrupt_png = _make_corrupt_png()
+        # Pad to minimum size if needed
+        if len(corrupt_png) < _MIN_SIZE:
+            corrupt_png = corrupt_png + b"\x00" * (_MIN_SIZE - len(corrupt_png))
+        with self.assertRaises(Exception, msg="corrupt PNG should fail Pillow verify/open"):
+            img = Image.open(BytesIO(corrupt_png))
+            img.verify()
 
 
 if __name__ == "__main__":

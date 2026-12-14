@@ -1,3 +1,92 @@
+# VLAS Phase 1 — ChatGPT Validation Brief (Revision 7)
+
+**Project:** Visual Learning Automation Studio (VLAS)
+**Review scope:** Phase 1 — Gemini Image Generation Integration
+**Reviewer:** External (ChatGPT)
+**Date:** 2025-07
+**Spec revision:** 7
+
+---
+
+## What Changed in Revision 7 vs Revision 6
+
+This package is Revision 7, produced in response to ChatGPT's Revision 6 finding that production image validation was not connected to the full Pillow decode path, budget configuration was duplicated, retry backoff was unbounded, and test fixtures were synthetic (not genuinely decodable by Pillow).
+
+### Fix 1 — ImageValidationService.validate() connected to full Pillow decode
+
+**Finding:** alidate() used magic bytes + dimension extraction only. alidate_image_bytes() with Pillow was present but not called by the production path.
+
+**Fix:** image_generation/validation.py — ImageValidationService.validate() now delegates to alidate_image_bytes(data, min_bytes=_MIN_SIZE_BYTES). Also added img2.load() to force full pixel decode (Pillow erify() alone does not catch truncated JPEGs).
+
+**Tests proving it:**
+- TestPillowGeneratedFixtures::test_corrupt_png_raises_validation_error — PASS
+- TestPillowGeneratedFixtures::test_truncated_jpeg_raises_validation_error — PASS
+- TestPillowGeneratedFixtures::test_valid_png_fixture_passes_validation — PASS
+- TestPillowGeneratedFixtures::test_valid_jpeg_fixture_passes_validation — PASS
+
+### Fix 2 — Budget configuration consolidated
+
+**Finding:** config.py had both udget_secs/VLAS_IMAGE_BUDGET_SECONDS and 	otal_timeout_secs/GEMINI_IMAGE_TOTAL_TIMEOUT_SECS with different defaults (240 vs 300).
+
+**Fix:** image_generation/config.py — udget_secs field and VLAS_IMAGE_BUDGET_SECONDS env-var block removed. _DEFAULT_TOTAL_TIMEOUT_SECS reduced to 240 (leaves 60s headroom within a 300s build budget). Single env var: GEMINI_IMAGE_TOTAL_TIMEOUT_SECS.
+
+**Tests proving it:**
+- TestTotalTimeoutEnvVar::test_total_timeout_env_var_controls_deadline — PASS
+- TestTotalTimeoutEnvVar::test_total_timeout_default_is_240 — PASS
+
+### Fix 3 — Deadline enforced across retry backoff
+
+**Finding:** _call_with_retry() slept the full backoff (up to 60s) without checking how much time remained in the budget.
+
+**Fix:** image_generation/service.py — _call_with_retry() now accepts the absolute monotonic deadline, checks it before sleeping (emaining = deadline - time.monotonic()), caps sleep to min(sleep_secs, remaining), and raises GeminiTimeoutError if the deadline has already passed.
+
+**Tests proving it:**
+- TestDeadlineEnforcedDuringRetry::test_budget_exhausted_during_retry_backoff — PASS
+- TestDeadlineEnforcedDuringRetry::test_backoff_capped_to_remaining_budget — PASS
+- TestDeadlineEnforcedDuringRetry::test_no_sdk_call_after_deadline — PASS
+
+### Fix 4 — Genuine Pillow fixtures replace synthetic byte arrays
+
+**Finding:** _make_png() and _make_jpeg() helpers in test files produced synthetic byte arrays that passed old magic-bytes validation but failed Pillow full decode.
+
+**Fix:** Replaced in 	est_image_validation.py, 	est_image_service.py, and 	est_pipeline_integration.py with Pillow-generated real images (300×300 PNG; 300×300 gradient JPEG). Added TestPillowGeneratedFixtures class with corrupt/truncated fixture tests.
+
+---
+
+## Test Counts — Revision 7
+
+| Suite | Tests | Skips | Failures |
+|---|---|---|---|
+| 	est_image_validation.py | 32 | 0 | 0 |
+| 	est_gemini_provider.py | 23 | 0 | 0 |
+| 	est_image_service.py | 25 | 0 | 0 |
+| 	est_pipeline_integration.py | 10 | 0 | 0 |
+| 	est_regression_phase1.py | 12 | 0 | 0 |
+| 	est_outputs.py | 22 | 5 | 0 |
+| 	est_regression.py | 33 | 0 | 0 |
+| utomation/tests/test_full_cycle.py | 18 | 0 | 0 |
+| **TOTAL** | **175** | **5** | **0** |
+
+---
+
+## Checklist for Reviewer
+
+- [ ] ImageValidationService.validate() calls alidate_image_bytes() (not custom magic-byte path)
+- [ ] Pillow load() called after erify() to catch truncated JPEGs
+- [ ] udget_secs / VLAS_IMAGE_BUDGET_SECONDS absent from config.py
+- [ ] GEMINI_IMAGE_TOTAL_TIMEOUT_SECS default is 240 (not 300)
+- [ ] _call_with_retry() caps backoff sleep to remaining deadline
+- [ ] _call_with_retry() raises GeminiTimeoutError if deadline passed before sleep
+- [ ] All test fixtures use Pillow-generated real images
+- [ ] 	est_pipeline_integration.py: 0 skips (requires builder on 8765)
+- [ ] 	est_regression_phase1.py: 0 skips (requires builder on 8765)
+- [ ] 	est_regression.py: 33 passed
+- [ ] utomation/tests/test_full_cycle.py: 18 PASS
+- [ ] KI-R7-1 (Gemini live API PENDING) acknowledged as deployment blocker
+
+---
+
+## Previous Revision Content (R6)
 # VLAS Phase 1 â€” ChatGPT Validation Brief
 
 **Project:** Visual Learning Automation Studio (VLAS)
