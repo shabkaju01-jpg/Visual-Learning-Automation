@@ -1,88 +1,119 @@
-# VLAS Phase 1 — ChatGPT Validation Brief (Revision 7)
+# VLAS Phase 1 â€” ChatGPT Validation Brief (Revision 8)
 
-**Project:** Visual Learning Automation Studio (VLAS)
-**Review scope:** Phase 1 — Gemini Image Generation Integration
-**Reviewer:** External (ChatGPT)
-**Date:** 2025-07
-**Spec revision:** 7
-
----
-
-## What Changed in Revision 7 vs Revision 6
-
-This package is Revision 7, produced in response to ChatGPT's Revision 6 finding that production image validation was not connected to the full Pillow decode path, budget configuration was duplicated, retry backoff was unbounded, and test fixtures were synthetic (not genuinely decodable by Pillow).
-
-### Fix 1 — ImageValidationService.validate() connected to full Pillow decode
-
-**Finding:** alidate() used magic bytes + dimension extraction only. alidate_image_bytes() with Pillow was present but not called by the production path.
-
-**Fix:** image_generation/validation.py — ImageValidationService.validate() now delegates to alidate_image_bytes(data, min_bytes=_MIN_SIZE_BYTES). Also added img2.load() to force full pixel decode (Pillow erify() alone does not catch truncated JPEGs).
-
-**Tests proving it:**
-- TestPillowGeneratedFixtures::test_corrupt_png_raises_validation_error — PASS
-- TestPillowGeneratedFixtures::test_truncated_jpeg_raises_validation_error — PASS
-- TestPillowGeneratedFixtures::test_valid_png_fixture_passes_validation — PASS
-- TestPillowGeneratedFixtures::test_valid_jpeg_fixture_passes_validation — PASS
-
-### Fix 2 — Budget configuration consolidated
-
-**Finding:** config.py had both udget_secs/VLAS_IMAGE_BUDGET_SECONDS and 	otal_timeout_secs/GEMINI_IMAGE_TOTAL_TIMEOUT_SECS with different defaults (240 vs 300).
-
-**Fix:** image_generation/config.py — udget_secs field and VLAS_IMAGE_BUDGET_SECONDS env-var block removed. _DEFAULT_TOTAL_TIMEOUT_SECS reduced to 240 (leaves 60s headroom within a 300s build budget). Single env var: GEMINI_IMAGE_TOTAL_TIMEOUT_SECS.
-
-**Tests proving it:**
-- TestTotalTimeoutEnvVar::test_total_timeout_env_var_controls_deadline — PASS
-- TestTotalTimeoutEnvVar::test_total_timeout_default_is_240 — PASS
-
-### Fix 3 — Deadline enforced across retry backoff
-
-**Finding:** _call_with_retry() slept the full backoff (up to 60s) without checking how much time remained in the budget.
-
-**Fix:** image_generation/service.py — _call_with_retry() now accepts the absolute monotonic deadline, checks it before sleeping (emaining = deadline - time.monotonic()), caps sleep to min(sleep_secs, remaining), and raises GeminiTimeoutError if the deadline has already passed.
-
-**Tests proving it:**
-- TestDeadlineEnforcedDuringRetry::test_budget_exhausted_during_retry_backoff — PASS
-- TestDeadlineEnforcedDuringRetry::test_backoff_capped_to_remaining_budget — PASS
-- TestDeadlineEnforcedDuringRetry::test_no_sdk_call_after_deadline — PASS
-
-### Fix 4 — Genuine Pillow fixtures replace synthetic byte arrays
-
-**Finding:** _make_png() and _make_jpeg() helpers in test files produced synthetic byte arrays that passed old magic-bytes validation but failed Pillow full decode.
-
-**Fix:** Replaced in 	est_image_validation.py, 	est_image_service.py, and 	est_pipeline_integration.py with Pillow-generated real images (300×300 PNG; 300×300 gradient JPEG). Added TestPillowGeneratedFixtures class with corrupt/truncated fixture tests.
+**Project:** Visual Learning Automation Studio (VLAS)  
+**Review scope:** Phase 1 â€” Gemini Image Generation Integration  
+**Reviewer:** External (ChatGPT)  
+**Date:** 2025-12  
+**Spec revision:** 8  
+**Branch:** `phase/1-gemini-integration` (worktree `.worktrees/phase1-gemini`)  
+**Verification report:** `docs/phase1/test_execution_report_r8.md`
 
 ---
 
-## Test Counts — Revision 7
+## What Changed in Revision 8 vs Revision 7
+
+This package is Revision 8, produced in response to ChatGPT's Revision 7 findings: minimum image dimensions were not enforced, retry timeouts were not recalculated against the deadline, dependency/security evidence was inconsistent, and the live smoke test needed verification. Revision 8 closes all five findings with code changes, new tests, and a freshly recorded full-suite run.
+
+### Fix 1 â€” Minimum image dimensions enforced in every validation path
+
+**Finding:** `_MIN_DIMENSION = 128` existed in `image_generation/validation.py` but was never checked. The pure-Python fallback could also accept images with unknown dimensions and return `(0, 0)`.
+
+**Fix:** `validate_image_bytes()` now enforces `width >= 128` and `height >= 128` in the Pillow decode path and in the pure-Python fallback. The fallback parses real dimensions from the PNG IHDR chunk and JPEG SOF0/SOF2 segments and raises `ImageValidationError` when dimensions are unknown, zero, or below the minimum. A `4096`-byte pre-filter plus magic-byte checks remain unchanged.
+
+**Tests proving it (all PASS):**
+- `TestMinimumDimensionEnforcement::test_png_128x128_passes`
+- `TestMinimumDimensionEnforcement::test_jpeg_128x128_passes`
+- `TestMinimumDimensionEnforcement::test_png_127x128_fails`
+- `TestMinimumDimensionEnforcement::test_png_128x127_fails`
+- `TestMinimumDimensionEnforcement::test_jpeg_127x127_fails`
+- `TestMinimumDimensionEnforcement::test_fallback_png_dimensions_enforced` (Pillow ImportError mocked, 50Ã—50 PNG rejected)
+- `TestMinimumDimensionEnforcement::test_fallback_jpeg_dimensions_enforced` (Pillow ImportError mocked, 50Ã—50 JPEG rejected)
+- `TestMinimumDimensionEnforcement::test_fallback_parses_real_dimensions` (Pillow ImportError mocked, 300Ã—300 PNG â†’ `(300, 300)`)
+
+Two pre-existing fallback tests that asserted the old `(0, 0)` behaviour and two Pillow-path tests that asserted sub-minimum dimensions were updated to assert the enforced contract instead (they now assert rejection with the dimension message, or `(128, 128)` returns). No test was deleted or weakened: every earlier covered behaviour that remains valid still has a passing test.
+
+### Fix 2 â€” Retry timeouts recalculated from the remaining deadline
+
+**Finding:** `_call_with_retry()` passed the same per-request timeout to every SDK attempt, so a retry could request more time than the total budget had left.
+
+**Fix:** `ImageGenerationService.run()` computes one absolute monotonic deadline. `_call_with_retry()` receives it and, before every attempt, recomputes `remaining_at_call = deadline - time.monotonic()`; it raises `GeminiTimeoutError` instead of starting an SDK call when that value is `<= 0`, and otherwise passes `call_timeout = min(timeout, remaining_at_call)` to `provider.generate()`. Backoff sleeps are capped to the remaining deadline. Successful images already generated are preserved and unprocessed prompts are marked `generation_budget_exceeded`.
+
+**Tests proving it (all PASS):**
+- `TestRetryTimeoutRecalculation::test_retry_timeout_recalculated` (90 s original timeout, ~70 s elapsed â†’ second attempt called with timeout 30 s < 90 s)
+- `TestRetryTimeoutRecalculation::test_no_sdk_call_when_deadline_passed_on_retry` (deadline expires between attempts â†’ exactly one SDK call, `GeminiTimeoutError` propagates)
+- `TestRetryTimeoutRecalculation::test_timeout_during_final_retry` (deadline passes mid-sequence â†’ `GeminiTimeoutError` for that image, earlier successful image preserved on disk and in the manifest)
+- `TestDeadlineEnforcedDuringRetry::test_budget_exhausted_during_retry_backoff`
+- `TestDeadlineEnforcedDuringRetry::test_backoff_capped_to_remaining_budget`
+- `TestDeadlineEnforcedDuringRetry::test_no_sdk_call_after_deadline`
+
+### Fix 3 â€” SDK dependency statements made consistent
+
+**Finding:** `requirements.txt` said `>=0.8,<2`, `model_comparison.md` said `>=3.9,<4`, and the R7 test report showed `1.75.0`.
+
+**Fix:** The tested strategy is the 1.x SDK: `requirements.txt` pins `google-genai>=1.0,<2` (explicit tested minimum, upper bound below 2). All documentation and specification version statements now agree, and the Revision 8 report's environment table records the actually installed `google-genai` 1.75.0 alongside Python 3.11.9, Pillow 13.0.0, and pytest 9.2.0. No documentation mixes versions.
+
+### Fix 4 â€” Exception chain suppressed to prevent API-key leakage
+
+**Finding:** The sanitised domain exception still chained the original SDK exception through `__cause__`; an SDK error whose args embed the raw API key could surface the credential via chained tracebacks.
+
+**Fix:** All seven raise sites in `image_generation/providers/gemini.py` (including the two dependency-error sites in `__init__` and all five domain mappings in `_map_exception`) now raise `from None`. `_map_exception` documents why: the original SDK exception may embed the raw API key in its args; suppressing the chain keeps the classification information â€” already carried by the domain exception message and status code â€” without exposing credentials through `__cause__`, implicit context reporting, or tracebacks.
+
+**Tests proving it (all PASS):**
+- `TestNoCauseOnDomainErrors::test_no_cause_on_auth_error`
+- `TestNoCauseOnDomainErrors::test_no_cause_on_billing_error`
+- `TestNoCauseOnDomainErrors::test_no_cause_on_rate_limit_error`
+- `TestNoCauseOnDomainErrors::test_no_cause_on_api_error`
+- `TestApiKeyNotInChainOrTraceback::test_api_key_not_in_cause`
+- `TestApiKeyNotInChainOrTraceback::test_api_key_not_in_traceback`
+- `TestApiKeyNotInChainOrTraceback::test_api_key_not_in_metadata_json`
+- `TestApiKeyRedaction::test_api_key_not_in_exception_message`
+- `TestApiKeyRedaction::test_api_key_not_in_log_output`
+
+### Fix 5 â€” Live smoke test verified
+
+**Finding:** The smoke test had to be checked for key safety, use of the production validation path, exit-code contract, required printed evidence, and collection-time safety.
+
+**Fix:** `tests/phase1/smoke_test_gemini_live.py` was rewritten: it reads `GEMINI_API_KEY` from the environment and never prints the key or any substring of it (only its length); it validates the returned bytes through `ImageValidationService.validate()` â€” the same production validation, which also yields the image dimensions â€” instead of custom dimension parsers; it exits 1 on any failure and exits 0 with a clear SKIP message when the key is unset; it prints Python version, google-genai version, Pillow version, the configured model, the response status, image dimensions, and the saved file size; and it executes only under `if __name__ == "__main__":`, so collection-time imports perform no API calls.
+
+**Verification:** Executed as `py -3.11 tests/phase1/smoke_test_gemini_live.py` with `GEMINI_API_KEY` unset â†’ exit code 0 with the documented SKIP message, recorded verbatim in `docs/phase1/test_execution_report_r8.md`. Live verification remains pending (KI-R8-1).
+
+---
+
+## Test Counts â€” Revision 8
+
+All Phase 1 and Phase 0 suites were run with the live builder confirmed listening on `127.0.0.1:8765`. Verbatim per-command stdout+stderr is captured in `docs/phase1/test_execution_report_r8.md`.
 
 | Suite | Tests | Skips | Failures |
 |---|---|---|---|
-| 	est_image_validation.py | 32 | 0 | 0 |
-| 	est_gemini_provider.py | 23 | 0 | 0 |
-| 	est_image_service.py | 25 | 0 | 0 |
-| 	est_pipeline_integration.py | 10 | 0 | 0 |
-| 	est_regression_phase1.py | 12 | 0 | 0 |
-| 	est_outputs.py | 22 | 5 | 0 |
-| 	est_regression.py | 33 | 0 | 0 |
-| utomation/tests/test_full_cycle.py | 18 | 0 | 0 |
-| **TOTAL** | **175** | **5** | **0** |
+| `tests/phase1/test_image_validation.py` | 40 | 0 | 0 |
+| `tests/phase1/test_gemini_provider.py` | 30 | 0 | 0 |
+| `tests/phase1/test_image_service.py` | 28 | 0 | 0 |
+| `tests/phase1/test_pipeline_integration.py` | 10 | 0 | 0 |
+| `tests/phase1/test_regression_phase1.py` | 12 | 0 | 0 |
+| `test_outputs.py` | 17 passed / 5 skipped | 5 (PNG/PDF degraded mode only) | 0 |
+| `test_regression.py` | 33 | 0 | 0 |
+| `automation/tests/test_full_cycle.py` | 18 PASS | 0 | 0 FAIL |
+| **TOTAL** | **170 passed + 18 PASS** | **5** | **0** |
+
+Live Gemini smoke test: **PENDING** (`GEMINI_API_KEY` not set in the verification environment; KI-R8-1). Skipped tests are not counted as passed.
 
 ---
 
 ## Checklist for Reviewer
 
-- [ ] ImageValidationService.validate() calls alidate_image_bytes() (not custom magic-byte path)
-- [ ] Pillow load() called after erify() to catch truncated JPEGs
-- [ ] udget_secs / VLAS_IMAGE_BUDGET_SECONDS absent from config.py
-- [ ] GEMINI_IMAGE_TOTAL_TIMEOUT_SECS default is 240 (not 300)
-- [ ] _call_with_retry() caps backoff sleep to remaining deadline
-- [ ] _call_with_retry() raises GeminiTimeoutError if deadline passed before sleep
-- [ ] All test fixtures use Pillow-generated real images
-- [ ] 	est_pipeline_integration.py: 0 skips (requires builder on 8765)
-- [ ] 	est_regression_phase1.py: 0 skips (requires builder on 8765)
-- [ ] 	est_regression.py: 33 passed
-- [ ] utomation/tests/test_full_cycle.py: 18 PASS
-- [ ] KI-R7-1 (Gemini live API PENDING) acknowledged as deployment blocker
+- [ ] `validate_image_bytes()` enforces `width >= 128` and `height >= 128` in the Pillow path and the pure-Python fallback
+- [ ] The fallback parses PNG IHDR / JPEG SOF dimensions and never returns `(0, 0)` or accepts unknown dimensions
+- [ ] `_call_with_retry()` recomputes the per-attempt timeout from `deadline - time.monotonic()` before every SDK call
+- [ ] No SDK call is started once the deadline has passed; `GeminiTimeoutError` propagates and earlier successful images are preserved
+- [ ] `requirements.txt` pins `google-genai>=1.0,<2` and every doc/spec version statement agrees; the report records google-genai 1.75.0
+- [ ] All seven raise sites in `image_generation/providers/gemini.py` use `from None`; `__cause__` is None on every domain exception
+- [ ] API key absent from domain exception message, args, `__cause__`, formatted traceback, captured logs, and `image_generation_metadata.json`
+- [ ] `smoke_test_gemini_live.py` never prints the key, validates via `ImageValidationService.validate()`, exits 0 on skip / 1 on failure, prints Python+SDK+model+status+dimensions+file-size, and is `__main__`-guarded
+- [ ] `tests/phase1/test_pipeline_integration.py` and `tests/phase1/test_regression_phase1.py`: 0 skips (builder on 8765)
+- [ ] `test_outputs.py`: 17 passed, 5 skipped (degraded-mode PNG/PDF only)
+- [ ] `test_regression.py`: 33 passed; `automation/tests/test_full_cycle.py`: 18 PASS / 0 FAIL
+- [ ] KI-R8-1 (Gemini live API PENDING) acknowledged as deployment blocker
+- [ ] `docs/phase1/known_issues_r8.md` and `docs/phase1/review_response_matrix.md` Revision 8 columns reviewed
 
 ---
 

@@ -256,33 +256,26 @@ class TestValidateImageBytesWithPillow(unittest.TestCase):
             self.skipTest("Pillow not installed")
 
     def test_valid_png_with_pillow(self):
-        """Real minimal PNG bytes, Pillow available → returns (width, height)."""
+        """Real Pillow-generated PNG (128×128), Pillow available → returns (128, 128)."""
         from image_generation.validation import validate_image_bytes
-        png = _make_real_png(padded_to=1024)
-        result = validate_image_bytes(png)
+        png = _make_valid_png(128, 128)
+        if len(png) < 1024:
+            # Trailing bytes after IEND are ignored by the PNG decoder
+            png = png + b"\x00" * (1024 - len(png))
+        result = validate_image_bytes(png, min_bytes=100)
         self.assertIsInstance(result, tuple)
         self.assertEqual(len(result), 2)
-        # 1x1 image
-        self.assertEqual(result, (1, 1))
+        self.assertEqual(result, (128, 128))
 
     def test_valid_jpeg_with_pillow(self):
-        """Real Pillow-generated JPEG, Pillow available → returns (width, height)."""
+        """Real Pillow-generated JPEG (128×128), Pillow available → returns (128, 128)."""
         from image_generation.validation import validate_image_bytes
-        from PIL import Image
-        from io import BytesIO
-        # Use a gradient 10×10 image — small enough to test dimensions without min-size
-        buf = BytesIO()
-        img = Image.new("RGB", (10, 10))
-        pixels = [((i * 3) % 256, (j * 5) % 256, (i + j) % 256)
-                  for j in range(10) for i in range(10)]
-        img.putdata(pixels)
-        img.save(buf, format="JPEG", quality=85)
-        jpeg = buf.getvalue()
+        jpeg = _make_valid_jpeg(128, 128)
         # Pass min_bytes=100 (smaller than 1024 default) to test decode path in isolation
         result = validate_image_bytes(jpeg, min_bytes=100)
         self.assertIsInstance(result, tuple)
         self.assertEqual(len(result), 2)
-        self.assertEqual(result, (10, 10))
+        self.assertEqual(result, (128, 128))
 
     def test_corrupt_png_valid_header(self):
         """PNG magic + truncated body (no IEND) → ImageValidationError."""
@@ -359,12 +352,15 @@ class TestValidateImageBytesPurePython(unittest.TestCase):
                 validate_image_bytes(truncated)
         self.assertIn("EOI", str(ctx.exception))
 
-    def test_pillow_fallback_png_with_iend_passes(self):
-        """Mock PIL.Image ImportError, PNG with IEND in last 12 bytes → returns (0, 0)."""
+    def test_pillow_fallback_png_with_iend_requires_dimensions(self):
+        """Mock PIL.Image ImportError, PNG with IEND but no IHDR dimensions → ImageValidationError.
+
+        Revision 8: the fallback must never return (0, 0) or treat unknown
+        dimensions as valid — a PNG whose IHDR cannot be parsed is rejected.
+        """
         from image_generation.validation import validate_image_bytes
         from unittest.mock import patch
 
-        # Build a byte string with PNG magic and IEND in last 12 bytes
         # IEND chunk: length(4) + "IEND"(4) + CRC(4) = 12 bytes
         import zlib
         iend_crc = struct.pack(">I", zlib.crc32(b"IEND") & 0xFFFFFFFF)
@@ -374,11 +370,14 @@ class TestValidateImageBytesPurePython(unittest.TestCase):
         data = sig + pad + iend_chunk
 
         with patch.dict("sys.modules", {"PIL": None, "PIL.Image": None}):
-            result = validate_image_bytes(data)
-        self.assertEqual(result, (0, 0))
+            with self.assertRaises(ImageValidationError):
+                validate_image_bytes(data)
 
-    def test_pillow_fallback_jpeg_with_eoi_passes(self):
-        """Mock PIL.Image ImportError, JPEG with EOI at end → returns (0, 0)."""
+    def test_pillow_fallback_jpeg_with_eoi_requires_dimensions(self):
+        """Mock PIL.Image ImportError, JPEG with EOI but no SOF dimensions → ImageValidationError.
+
+        Revision 8: unknown JPEG dimensions are rejected, never accepted as (0, 0).
+        """
         from image_generation.validation import validate_image_bytes
         from unittest.mock import patch
 
@@ -388,8 +387,8 @@ class TestValidateImageBytesPurePython(unittest.TestCase):
         data = soi + pad + eoi
 
         with patch.dict("sys.modules", {"PIL": None, "PIL.Image": None}):
-            result = validate_image_bytes(data)
-        self.assertEqual(result, (0, 0))
+            with self.assertRaises(ImageValidationError):
+                validate_image_bytes(data)
 
 
 class TestValidateImageBytesEdgeCases(unittest.TestCase):
@@ -495,6 +494,136 @@ class TestPillowGeneratedFixtures(unittest.TestCase):
         with self.assertRaises(Exception, msg="corrupt PNG should fail Pillow verify/open"):
             img = Image.open(BytesIO(corrupt_png))
             img.verify()
+
+
+# ---------------------------------------------------------------------------
+# Tests: Revision 8 — minimum dimension enforcement (Pillow + fallback paths)
+# ---------------------------------------------------------------------------
+
+def _fallback_png_bytes(width: int, height: int, total: int = 2048) -> bytes:
+    """Build a structurally complete PNG declaring the given IHDR dimensions.
+
+    Only the fallback path inspects this fixture, so the IDAT payload is not
+    required to encode real pixel data. Padding is carried inside a tEXt chunk
+    so the IEND chunk stays in the final 12 bytes of the file.
+    """
+    import zlib
+    sig = b"\x89PNG\r\n\x1a\n"
+
+    def _chunk(name: bytes, payload: bytes) -> bytes:
+        length = struct.pack(">I", len(payload))
+        crc = struct.pack(">I", zlib.crc32(name + payload) & 0xFFFFFFFF)
+        return length + name + payload + crc
+
+    ihdr = _chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+    idat = _chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\xff\x00\x00\x00"))
+    iend = _chunk(b"IEND", b"")
+    parts = [sig, ihdr, idat]
+    need = total - (len(sig) + len(ihdr) + len(idat) + len(iend))
+    if need > 12:
+        parts.append(_chunk(b"tEXt", b"Padding\x00" + b"x" * (need - 12)))
+    parts.append(iend)
+    png = b"".join(parts)
+    assert len(png) >= total, f"fallback PNG fixture too small: {len(png)} < {total}"
+    return png
+
+
+def _fallback_jpeg_bytes(width: int, height: int, total: int = 2048) -> bytes:
+    """Build a JPEG carrying the given SOF0 dimensions, padded via an APP1 segment.
+
+    The fallback parser reads dimensions from the SOF0 segment and requires the
+    EOI marker at the end of the file; padding therefore lives inside APP1.
+    """
+    soi = b"\xff\xd8\xff"
+    app0 = b"\xe0" + struct.pack(">H", 16) + b"\x00" * 14
+    sof_data = struct.pack(">BHHB", 8, height, width, 3) + b"\x00" * 3
+    sof = b"\xff\xc0" + struct.pack(">H", 2 + len(sof_data)) + sof_data
+    eoi = b"\xff\xd9"
+    base = soi + app0 + sof + eoi
+    if len(base) < total:
+        pad_size = total - len(base) - 4  # -4 for APP1 marker + length field
+        if pad_size > 0:
+            app1 = b"\xff\xe1" + struct.pack(">H", 2 + pad_size) + b"\x00" * pad_size
+            base = soi + app0 + sof + app1 + eoi
+    return base
+
+
+class TestMinimumDimensionEnforcement(unittest.TestCase):
+    """Revision 8: width and height must both be >= 128 in every validation path."""
+
+    def setUp(self):
+        try:
+            from PIL import Image  # noqa
+        except ImportError:
+            self.skipTest("Pillow not installed")
+
+    def _padded(self, data: bytes, size: int = _MIN_SIZE) -> bytes:
+        if len(data) < size:
+            # Trailing bytes after IEND/EOI are ignored by the decoders
+            data = data + b"\x00" * (size - len(data))
+        return data
+
+    def test_png_128x128_passes(self):
+        """Pillow-generated 128×128 PNG passes ImageValidationService.validate()."""
+        data = self._padded(_make_valid_png(128, 128))
+        self.assertEqual(ImageValidationService.validate(data), (128, 128))
+
+    def test_jpeg_128x128_passes(self):
+        """Pillow-generated 128×128 JPEG passes ImageValidationService.validate()."""
+        data = self._padded(_make_valid_jpeg(128, 128))
+        self.assertGreaterEqual(len(data), _MIN_SIZE)
+        self.assertEqual(ImageValidationService.validate(data), (128, 128))
+
+    def test_png_127x128_fails(self):
+        """Width 127 (< 128) PNG → ImageValidationError."""
+        data = self._padded(_make_valid_png(127, 128))
+        with self.assertRaises(ImageValidationError) as ctx:
+            ImageValidationService.validate(data)
+        self.assertIn("dimensions too small", str(ctx.exception))
+
+    def test_png_128x127_fails(self):
+        """Height 127 (< 128) PNG → ImageValidationError."""
+        data = self._padded(_make_valid_png(128, 127))
+        with self.assertRaises(ImageValidationError) as ctx:
+            ImageValidationService.validate(data)
+        self.assertIn("dimensions too small", str(ctx.exception))
+
+    def test_jpeg_127x127_fails(self):
+        """Both dimensions 127 (< 128) JPEG → ImageValidationError."""
+        data = self._padded(_make_valid_jpeg(127, 127))
+        self.assertGreaterEqual(len(data), _MIN_SIZE)
+        with self.assertRaises(ImageValidationError) as ctx:
+            ImageValidationService.validate(data)
+        self.assertIn("dimensions too small", str(ctx.exception))
+
+    def test_fallback_png_dimensions_enforced(self):
+        """Pillow unavailable, PNG declaring 50×50 → ImageValidationError."""
+        from image_generation.validation import validate_image_bytes
+        from unittest.mock import patch
+        data = _fallback_png_bytes(50, 50)
+        with patch.dict("sys.modules", {"PIL": None, "PIL.Image": None}):
+            with self.assertRaises(ImageValidationError) as ctx:
+                validate_image_bytes(data)
+        self.assertIn("dimensions too small", str(ctx.exception))
+
+    def test_fallback_jpeg_dimensions_enforced(self):
+        """Pillow unavailable, JPEG declaring 50×50 → ImageValidationError."""
+        from image_generation.validation import validate_image_bytes
+        from unittest.mock import patch
+        data = _fallback_jpeg_bytes(50, 50)
+        with patch.dict("sys.modules", {"PIL": None, "PIL.Image": None}):
+            with self.assertRaises(ImageValidationError) as ctx:
+                validate_image_bytes(data)
+        self.assertIn("dimensions too small", str(ctx.exception))
+
+    def test_fallback_parses_real_dimensions(self):
+        """Pillow unavailable, PNG declaring 300×300 → returns (300, 300), no error."""
+        from image_generation.validation import validate_image_bytes
+        from unittest.mock import patch
+        data = _fallback_png_bytes(300, 300)
+        with patch.dict("sys.modules", {"PIL": None, "PIL.Image": None}):
+            result = validate_image_bytes(data)
+        self.assertEqual(result, (300, 300))
 
 
 if __name__ == "__main__":

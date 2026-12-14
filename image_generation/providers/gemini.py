@@ -46,7 +46,7 @@ class GeminiImageProvider:
         except ImportError as exc:
             raise GeminiDependencyError(
                 "google-genai package not installed — run: pip install google-genai"
-            ) from exc
+            ) from None
 
         try:
             self._client = genai.Client(api_key=config.api_key)
@@ -54,7 +54,7 @@ class GeminiImageProvider:
             raise GeminiDependencyError(
                 "google-genai SDK does not support api_key= constructor argument. "
                 "Install google-genai>=0.8"
-            ) from exc
+            ) from None
 
         self._config = config
         self._model = config.model
@@ -108,6 +108,13 @@ class GeminiImageProvider:
         operator precedence (see design.md for the full explanation).
 
         The API key is redacted from the exception message before propagation.
+
+        Exception chains are suppressed with `from None`: the original SDK
+        exception may embed the raw API key in its args, and chaining it onto
+        the domain exception would expose the credential through `__cause__`,
+        `__context__`, and traceback logging. Classification information is
+        preserved in the domain exception's message and status code, so no
+        diagnostic value is lost by suppressing the chain.
         """
         status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
         raw_message = str(exc)
@@ -131,27 +138,27 @@ class GeminiImageProvider:
         # "upgrade" regardless of HTTP status code.
         if (any(kw in message for kw in _BILLING_KEYWORDS)
                 and status in (401, 403, 429)):
-            raise GeminiBillingError(raw_message) from exc
+            raise GeminiBillingError(raw_message) from None
 
         # Auth errors: 401/403 without billing language
         if (status in (401, 403)
                 or "unauthenticated" in message
                 or "unauthorized" in message):
-            raise GeminiAuthError(raw_message) from exc
+            raise GeminiAuthError(raw_message) from None
 
         # Rate limit: 429 without billing language
         if status == 429:
-            raise GeminiRateLimitError(raw_message) from exc
+            raise GeminiRateLimitError(raw_message) from None
 
         # Timeout
         if (status == 408
                 or isinstance(exc, TimeoutError)
                 or "timeout" in message
                 or "deadline" in message):
-            raise GeminiTimeoutError(raw_message) from exc
+            raise GeminiTimeoutError(raw_message) from None
 
         # Fallback
-        raise GeminiAPIError(message=raw_message, status_code=status) from exc
+        raise GeminiAPIError(message=raw_message, status_code=status) from None
 
     @property
     def provider_name(self) -> str:

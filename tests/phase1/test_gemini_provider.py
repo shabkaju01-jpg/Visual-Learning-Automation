@@ -510,5 +510,156 @@ class TestApiKeyRedaction(unittest.TestCase):
             )
 
 
+# ---------------------------------------------------------------------------
+# Tests: Revision 8 — exception chain suppression (API key leakage via __cause__)
+# ---------------------------------------------------------------------------
+
+class TestNoCauseOnDomainErrors(unittest.TestCase):
+    """Domain exceptions raised by _map_exception must not chain the SDK exception."""
+
+    _CASES = [
+        ("auth", _FakeSDKException("Permission denied", status_code=403), GeminiAuthError),
+        ("billing", _FakeSDKException("billing not enabled for this project", status_code=403), GeminiBillingError),
+        ("rate_limit", _FakeSDKException("Too Many Requests", status_code=429), GeminiRateLimitError),
+        ("api_error", _FakeSDKException("Internal error", status_code=500), GeminiAPIError),
+    ]
+
+    def _raise_and_capture(self, sdk_exc, expected_type):
+        cleanup = _install_genai(side_effect=sdk_exc)
+        try:
+            from image_generation.providers.gemini import GeminiImageProvider
+            provider = GeminiImageProvider(_make_config())
+            with self.assertRaises(expected_type) as ctx:
+                provider.generate("prompt", 1)
+            return ctx.exception
+        finally:
+            cleanup()
+
+    def test_no_cause_on_auth_error(self):
+        exc = self._raise_and_capture(self._CASES[0][1], GeminiAuthError)
+        self.assertIsInstance(exc, GeminiAuthError)
+        self.assertIsNone(exc.__cause__, "__cause__ must be None on GeminiAuthError")
+        self.assertTrue(exc.__suppress_context__, "__suppress_context__ must be True so the SDK exception is not chained")
+
+    def test_no_cause_on_billing_error(self):
+        exc = self._raise_and_capture(self._CASES[1][1], GeminiBillingError)
+        self.assertIsInstance(exc, GeminiBillingError)
+        self.assertIsNone(exc.__cause__, "__cause__ must be None on GeminiBillingError")
+        self.assertTrue(exc.__suppress_context__, "__suppress_context__ must be True so the SDK exception is not chained")
+
+    def test_no_cause_on_rate_limit_error(self):
+        exc = self._raise_and_capture(self._CASES[2][1], GeminiRateLimitError)
+        self.assertIsInstance(exc, GeminiRateLimitError)
+        self.assertIsNone(exc.__cause__, "__cause__ must be None on GeminiRateLimitError")
+        self.assertTrue(exc.__suppress_context__, "__suppress_context__ must be True so the SDK exception is not chained")
+
+    def test_no_cause_on_api_error(self):
+        exc = self._raise_and_capture(self._CASES[3][1], GeminiAPIError)
+        self.assertIsInstance(exc, GeminiAPIError)
+        self.assertIsNone(exc.__cause__, "__cause__ must be None on GeminiAPIError")
+        self.assertTrue(exc.__suppress_context__, "__suppress_context__ must be True so the SDK exception is not chained")
+
+        self.assertTrue(exc.__suppress_context__, "__suppress_context__ must be True so the SDK exception chain is not reported")
+
+
+class TestApiKeyNotInChainOrTraceback(unittest.TestCase):
+    """The raw API key must not survive in __cause__, tracebacks, or metadata JSON."""
+
+    def _failing_provider_exception(self, fake_key):
+        """Domain exception as production would raise it: message pre-redacted."""
+        redacted = f"API key {fake_key}".replace(fake_key, "***" + fake_key[-4:])
+        return GeminiAuthError(redacted)
+
+    def test_api_key_not_in_cause(self):
+        """SDK exception message contains the key; the domain error's __cause__ must be None."""
+        fake_key = "FAKE-KEY-CAUS-9876"
+        sdk_exc = _FakeSDKException(
+            f"Invalid API key {fake_key} supplied", status_code=401
+        )
+        cleanup = _install_genai(side_effect=sdk_exc)
+        try:
+            from image_generation.providers.gemini import GeminiImageProvider
+            provider = GeminiImageProvider(_make_config(api_key=fake_key))
+            with self.assertRaises(GeminiAuthError) as ctx:
+                provider.generate("prompt", 1)
+            exc = ctx.exception
+        finally:
+            cleanup()
+
+        self.assertIsNone(exc.__cause__, "__cause__ must be None — chained SDK exception may embed the API key")
+        self.assertTrue(exc.__suppress_context__, "__suppress_context__ must be True — implicit chaining may embed the API key")
+        self.assertNotIn(fake_key, repr(getattr(exc, "__cause__", None)))
+
+    def test_api_key_not_in_traceback(self):
+        """Formatted traceback of the domain error must not contain the raw API key."""
+        import traceback
+        fake_key = "FAKE-KEY-TRAC-4321"
+        sdk_exc = _FakeSDKException(
+            f"Request failed while using key {fake_key}", status_code=500
+        )
+        cleanup = _install_genai(side_effect=sdk_exc)
+        try:
+            from image_generation.providers.gemini import GeminiImageProvider
+            provider = GeminiImageProvider(_make_config(api_key=fake_key))
+            try:
+                provider.generate("prompt", 1)
+            except GeminiAPIError:
+                formatted = traceback.format_exc()
+        finally:
+            cleanup()
+
+        self.assertNotIn(
+            fake_key,
+            formatted,
+            f"Raw API key must not appear in the formatted traceback:\n{formatted}",
+        )
+
+    def test_api_key_not_in_metadata_json(self):
+        """Full service run with a failing provider: metadata JSON must not contain the key."""
+        import json
+        fake_key = "FAKE-KEY-META-5555"
+        config = ImageGenerationConfig(
+            api_key=fake_key,
+            model="gemini-nano-banana-3",
+            image_size="1K",
+            aspect_ratio="4:3",
+            max_retries=0,
+            request_timeout_secs=90,
+            total_timeout_secs=300,
+        )
+        # Provider mirrors production behaviour: the SDK message containing the raw
+        # key is redacted before the domain exception is raised, and the chain is
+        # suppressed, so nothing downstream can capture the raw key.
+        domain_exc = self._failing_provider_exception(fake_key)
+
+        provider = MagicMock()
+        provider.provider_name = "gemini"
+        provider.generate.side_effect = domain_exc
+
+        request = {
+            "image_provider": "gemini",
+            "content": {"illustration_prompts": ["Prompt with key-relevant failure"]},
+        }
+
+        import tempfile
+        from image_generation.service import ImageGenerationService
+        svc = ImageGenerationService(config=config)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(svc, "_make_provider", return_value=provider):
+                svc.run(request, Path(tmp))
+            metadata_path = Path(tmp) / "image_generation_metadata.json"
+            self.assertTrue(metadata_path.exists(), "metadata JSON must be written")
+            metadata_text = metadata_path.read_text(encoding="utf-8")
+
+        self.assertNotIn(
+            fake_key,
+            metadata_text,
+            f"Raw API key must not appear in image_generation_metadata.json:\n{metadata_text}",
+        )
+        # Sanity: the failure is actually recorded in the manifest
+        metadata = json.loads(metadata_text)
+        self.assertEqual(metadata["images"][0]["status"], "failed")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
