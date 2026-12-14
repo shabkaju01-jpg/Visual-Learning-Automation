@@ -19,6 +19,24 @@
 
 ---
 
+## Revision 6 — R5 Implementation Corrections
+
+**Review:** ChatGPT Revision 5 implementation findings R5-02 through R5-05  
+**Date:** 2025-07  
+**Branch:** `phase/1-gemini-integration`  
+**Commit range:** R5 baseline → 5cc968e
+
+ChatGPT's Revision 5 review identified that four corrections documented in R5 were described in specifications but not actually implemented in the Python source code. Revision 6 corrects each one with verified code and passing tests.
+
+| Finding | Description | File changed | Function / class | Test proving it | Test result | Status |
+|---|---|---|---|---|---|---|
+| R5-02 | `os.environ` permanently mutated by `TypeError` fallback in `GeminiImageProvider.__init__`; `os.environ["GEMINI_API_KEY"]` set as side effect | `image_generation/providers/gemini.py` | `GeminiImageProvider.__init__` | `TestConstructorNoEnvMutation::test_constructor_does_not_mutate_environ`, `TestConstructorNoEnvMutation::test_constructor_raises_dependency_error_on_type_error` | **23 passed** (`test_gemini_provider.py`) | **RESOLVED** |
+| R5-03 | Image validation used only magic bytes and size; corrupt-but-valid-header images not rejected; Pillow not used | `image_generation/validation.py` | `ImageValidationService.validate`, `_validate_with_pillow`, `_validate_pure_python` | `TestValidateImageBytesWithPillow::test_corrupt_jpeg_valid_header`, `TestValidateImageBytesWithPillow::test_corrupt_png_valid_header`, `TestValidateImageBytesWithPillow::test_valid_png_with_pillow`, `TestValidateImageBytesWithPillow::test_valid_jpeg_with_pillow`, `TestValidateImageBytesPurePython::test_pillow_fallback_png_truncated`, `TestValidateImageBytesPurePython::test_pillow_fallback_jpeg_truncated` | **26 passed** (`test_image_validation.py`) | **RESOLVED** |
+| R5-04 | API key appeared in exception messages and logs; `_redact_key()` not implemented | `image_generation/providers/gemini.py` | `_redact_key`, `GeminiImageProvider.generate` | `TestRedactKey::test_redact_key_long`, `TestRedactKey::test_redact_key_short`, `TestRedactKey::test_redact_key_empty`, `TestApiKeyRedaction::test_api_key_not_in_exception_message`, `TestApiKeyRedaction::test_api_key_not_in_log_output` | **23 passed** (`test_gemini_provider.py`) | **RESOLVED** |
+| R5-05 | Per-request timeout formula `min(request_timeout_secs, remaining_budget / max(1, remaining_prompts))` not implemented; SDK request did not receive calculated timeout | `image_generation/service.py` | `ImageGenerationService.run`, `ImageGenerationService._per_request_timeout` | `TestPerRequestTimeout::test_per_request_timeout_calculated_correctly`, `TestPerRequestTimeout::test_budget_exhausted_before_first_image`, `TestPerRequestTimeout::test_budget_exhausted_after_one_image`, `TestPerRequestTimeout::test_timeout_respects_remaining_budget` | **20 passed** (`test_image_service.py`) | **RESOLVED** |
+
+---
+
 ## UNVERIFIED Claims Summary
 
 The following claims from the feasibility research could not be directly confirmed from official documentation fetched during the 2025-07-15 session. They should be re-verified before production deployment:
