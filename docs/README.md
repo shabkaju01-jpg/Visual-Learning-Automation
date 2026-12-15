@@ -242,6 +242,24 @@ The source files (`learning_content.json`, `explanations.md`, `architecture.mmd`
 
 ---
 
+## Phase 1 — Gemini Image Generation
+
+Phase 1 adds an optional, provider-based image generation capability. The `image_generation/` package integrates with the existing pipeline after the Mermaid SVG step and before HTML generation. When a Gemini API key is present and billing is enabled, educational illustration images are generated from the prompts already produced by the Ollama Qwen3 pipeline and embedded in the HTML output. When no key is configured, the system behaves exactly as Phase 0.
+
+| File | Description |
+|---|---|
+| [phase1/gemini_api_feasibility.md](phase1/gemini_api_feasibility.md) | Gemini API feasibility research — confirmed model IDs, endpoints, authentication, pricing, rate limits, regional availability |
+| [phase1/model_comparison.md](phase1/model_comparison.md) | Side-by-side comparison of the five supported Gemini image generation models |
+| [phase1/cost_and_limitations.md](phase1/cost_and_limitations.md) | Pricing, free-tier eligibility, rate limits, quota, SynthID watermark, and known constraints |
+| [phase1/phase_summary.md](phase1/phase_summary.md) | Phase 1 deliverables overview: provider architecture, Gemini integration, manual fallback, NullProvider, `local_builder.py` integration, architecture decisions, known limitations |
+| [phase1/requirements_traceability.md](phase1/requirements_traceability.md) | Traceability matrix: each requirement from `.kiro/specs/phase1/requirements.md` → implementing file + function → test name → status |
+| [phase1/implementation_review.md](phase1/implementation_review.md) | Component-by-component technical review: `config.py`, `exceptions.py`, `constants.py`, `providers/gemini.py`, `providers/manual.py`, `providers/null_provider.py`, `validation.py`, `metadata.py`, `service.py`, `local_builder.py` Wave 4 changes |
+| [phase1/test_execution_report.md](phase1/test_execution_report.md) | Phase 1 test execution report — verbatim pytest output, pass/fail counts, skipped test explanation |
+| [phase1/known_issues.md](phase1/known_issues.md) | Known issues KI-1 through KI-8 with severity ratings and resolution paths |
+| [phase1/CHATGPT_REVIEW_PACKAGE.md](phase1/CHATGPT_REVIEW_PACKAGE.md) | Structured brief for external ChatGPT validation: project context, architecture decisions, exception hierarchy, test coverage summary, known issues, files to review, questions for the reviewer |
+
+---
+
 ## Troubleshooting
 
 ### Builder health check fails (connection refused)

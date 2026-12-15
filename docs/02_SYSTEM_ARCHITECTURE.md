@@ -340,7 +340,79 @@ graph TB
 
 ---
 
-## 5. n8n Orchestration Workflow
+## Phase 1 Addition: Image Generation Subsystem
+
+Phase 1 adds an optional `image_generation/` Python package that integrates into `local_builder.py` between the Mermaid SVG step and `make_html()`.
+
+### Extended pipeline with image generation
+
+```
+Topic → n8n → Ollama → Validated JSON
+  → local_builder.py:
+      1. Write source files (JSON, MD, Mermaid)
+      2. Run Mermaid CLI → architecture.svg
+      3. [NEW] ImageGenerationService.run() → illustration_N.jpg/png (optional)
+      4. make_html() → index.html (embeds <img> tags or text-prompt cards)
+      5. Run render.js → infographic.png + infographic.pdf
+      6. Write build_manifest.json
+  → HTTP response (with image_generation_mode if images were requested)
+```
+
+### Image generation package structure
+
+```
+image_generation/
+├── __init__.py               # re-exports ImageGenerationService
+├── config.py                 # ImageGenerationConfig frozen dataclass; reads env vars
+├── constants.py              # acceptance-tested log message constants
+├── exceptions.py             # domain exception hierarchy rooted at ImageGenerationError
+├── validation.py             # ImageValidationService (magic bytes, size, dimensions)
+├── metadata.py               # ImageMetadataRepository (atomic JSON write)
+├── service.py                # ImageGenerationService (orchestrator)
+└── providers/
+    ├── base.py               # ImageGenerationProvider Protocol
+    ├── gemini.py             # GeminiImageProvider (google-genai SDK, lazy import)
+    ├── manual.py             # ManualImageProvider (base64 upload)
+    └── null_provider.py      # NullImageProvider (test-only)
+```
+
+### Provider selection flowchart
+
+```
+image_provider field in request
+      │
+      ├── absent or "none"  →  short-circuit; no provider constructed; backward compat preserved
+      │
+      ├── "manual"          →  ManualImageProvider(request["manual_images"])
+      │
+      └── "gemini"
+            │
+            ├── GEMINI_API_KEY absent  →  skipped / no_api_key
+            ├── google-genai missing  →  skipped / dependency_missing
+            ├── API billing error     →  skipped / api_billing_required (all images)
+            └── key present           →  GeminiImageProvider(config)
+                  │
+                  └── per-image loop with retry, backoff, total-budget guard
+                        → illustration_N.jpg written to output folder
+```
+
+### Image generation modes (returned as `image_generation_mode` in `/build` response)
+
+| Mode | Meaning |
+|---|---|
+| `"gemini"` | All images generated successfully via Gemini API |
+| `"manual"` | All manual images accepted and stored |
+| `"partial"` | Mix of successes and failures |
+| `"failed"` | Loop ran but every image failed (generic errors) |
+| `"skipped"` | Pre-flight stop — no API calls made (key absent, billing error, dependency missing, or no provider requested) |
+| absent | `image_provider` was `"none"` or not supplied — full backward compatibility |
+
+### Security properties
+
+- `GEMINI_API_KEY` is never logged, included in exception messages, or written to any output file.
+- The `google-genai` package is imported lazily; its absence does not break the builder startup.
+- `google.api_core` and `google-cloud-core` are not imported.
+- Image bytes are validated before writing to disk (magic bytes, minimum size, minimum dimensions).
 
 The workflow definition lives in `workflow.json`. It is not active by default (`"active": false`) and must be imported into the running n8n instance.
 
