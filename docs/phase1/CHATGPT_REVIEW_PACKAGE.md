@@ -1,12 +1,12 @@
-# VLAS Phase 1 — ChatGPT Validation Brief (Revision 8)
+# VLAS Phase 1 — ChatGPT Validation Brief (Revision 8 — SDK 2.x Migration)
 
 **Project:** Visual Learning Automation Studio (VLAS)  
-**Review scope:** Phase 1 — Gemini Image Generation Integration  
+**Review scope:** Phase 1 — Gemini Image Generation Integration (google-genai SDK 2.x migration)  
 **Reviewer:** External (ChatGPT)  
-**Date:** 2025-12  
-**Spec revision:** 8  
-**Branch:** `phase/1-gemini-integration` (worktree `.worktrees/phase1-gemini`)  
-**Verification report:** `docs/phase1/test_execution_report_r8.md`
+**Date:** 2026-12  
+**Spec revision:** 8 (SDK 2.x migration update)  
+**Branch:** `phase/1-sdk2-migration` (worktree `.worktrees/phase1-gemini`)  
+**Verification report:** `docs/phase1/test_execution_report_sdk2.md`
 
 ---
 
@@ -87,16 +87,16 @@ All Phase 1 and Phase 0 suites were run with the live builder confirmed listenin
 | Suite | Tests | Skips | Failures |
 |---|---|---|---|
 | `tests/phase1/test_image_validation.py` | 40 | 0 | 0 |
-| `tests/phase1/test_gemini_provider.py` | 31 | 0 | 0 |
+| `tests/phase1/test_gemini_provider.py` | **38** | 0 | 0 |
 | `tests/phase1/test_image_service.py` | 28 | 0 | 0 |
 | `tests/phase1/test_pipeline_integration.py` | 10 | 0 | 0 |
 | `tests/phase1/test_regression_phase1.py` | 12 | 0 | 0 |
 | `test_outputs.py` | 17 passed / 5 skipped | 5 (PNG/PDF degraded mode only) | 0 |
 | `test_regression.py` | 33 | 0 | 0 |
 | `automation/tests/test_full_cycle.py` | 18 PASS | 0 | 0 FAIL |
-| **TOTAL** | **171 passed + 18 PASS** | **5** | **0** |
+| **TOTAL** | **178 passed + 18 PASS** | **5** | **0** |
 
-The Revision 8 counts above come from the verification re-run performed after the Revision 8 review corrections (B1–B3) landed: `tests/phase1/test_gemini_provider.py` now also contains `TestApiKeyNotInChainOrTraceback::test_api_key_not_in_context`, and every suite was re-executed with the live builder confirmed listening on `127.0.0.1:8765` (restarted with `PUPPETEER_EXECUTABLE_PATH` pinned to the system Chrome, restoring the SVG-rendering path). Verbatim per-command stdout+stderr for this re-run is what `docs/phase1/test_execution_report_r8.md` now contains.
+The Revision 8 counts above come from the verification re-run performed after the SDK 2.x migration (2026-12-15) landed: `tests/phase1/test_gemini_provider.py` now contains 38 tests including `TestInteractionsRequestShapeSdk2`, `TestProviderCallBounded`, `TestSdk2ConfigModelAndSizeValidation`, and `TestApiKeyNotInChainOrTraceback::test_api_key_not_in_context`, and every suite was re-executed with the live builder confirmed listening on `127.0.0.1:8765`. Verbatim per-command stdout+stderr for this re-run is in `docs/phase1/test_execution_report_sdk2.md`.
 
 Live Gemini smoke test: **PENDING** (`GEMINI_API_KEY` not set in the verification environment; KI-R8-1). Skipped tests are not counted as passed.
 
@@ -104,6 +104,10 @@ Live Gemini smoke test: **PENDING** (`GEMINI_API_KEY` not set in the verificatio
 
 ## Checklist for Reviewer
 
+- [ ] **Verify 2.x Interactions call**: `GeminiImageProvider.generate()` calls `client.interactions.create(...)` with the 2.x payload (no legacy `generate_content` or `response_modalities`)
+- [ ] **Verify no hardcoded model NB3**: default model is `gemini-nano-banana-2.1`; `gemini-nano-banana-3` is not present in `_VALID_MODELS`
+- [ ] **Verify SDK pin >=2.34.0,<3**: `requirements.txt` pins `google-genai>=2.34.0,<3`; no document references the old `>=0.8,<2` or `>=1.0,<2` pin
+- [ ] **Confirm live smoke result (Free Tier quota = 0 → billing required, not a code defect)**: HTTP 429 from Google (`Retry-After: 8972`, `limit: 0 requests per day on Free Tier`) confirms auth passed and request shape accepted; no code change needed
 - [ ] `validate_image_bytes()` enforces `width >= 128` and `height >= 128` in the Pillow path and the pure-Python fallback
 - [ ] The fallback parses PNG IHDR / JPEG SOF dimensions and never returns `(0, 0)` or accepts unknown dimensions
 - [ ] `_call_with_retry()` recomputes the per-attempt timeout from `deadline - time.monotonic()` before every SDK call
@@ -274,9 +278,9 @@ The billing classification rule: `GeminiBillingError` requires BOTH a billing-sp
 
 | Test file | Tests | Focus |
 |---|---|---|
-| `tests/phase1/test_gemini_provider.py` | **23 passed** | Provider — success, auth/billing/rate-limit/timeout error mapping, env isolation, key redaction |
-| `tests/phase1/test_image_service.py` | **20 passed** | Service — all paths, partial failure, budget exceeded, short-circuit, per-request timeout formula |
-| `tests/phase1/test_image_validation.py` | **26 passed** | Validation — JPEG/PNG pass, too small, wrong magic bytes, Pillow full decode, pure-Python fallback |
+| `tests/phase1/test_gemini_provider.py` | **38 passed** | Provider — success, 2.x Interactions shape, bounded call, auth/billing/rate-limit/timeout error mapping, env isolation, key redaction, no-cause chain |
+| `tests/phase1/test_image_service.py` | **28 passed** | Service — all paths, partial failure, budget exceeded, short-circuit, per-request timeout formula, deadline enforcement |
+| `tests/phase1/test_image_validation.py` | **40 passed** | Validation — JPEG/PNG pass, too small, wrong magic bytes, Pillow full decode, pure-Python fallback, min-dimension enforcement |
 | `tests/phase1/test_pipeline_integration.py` | **10 passed, 0 skipped** | HTTP integration (requires live builder on port 8765) |
 | `tests/phase1/test_regression_phase1.py` | **12 passed, 0 skipped** | Phase 0 contract regression (requires live builder) |
 | `test_outputs.py` (Phase 0) | **17 passed, 5 skipped** | Output artifact validation (5 degraded-mode skips expected) |

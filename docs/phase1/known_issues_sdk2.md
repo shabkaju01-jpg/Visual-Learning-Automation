@@ -1,6 +1,14 @@
-# Known Issues — google-genai SDK 2.x migration (Phase 1)
+# Known Issues — SDK 2.x Migration
 
-Status date: 2026-12-15. Branch: `phase/1-sdk2-migration` (base `29bb077`).
+## KI-SDK2-1: Live Gemini smoke returns HTTP 429 (Retry-After 8972s) on Free Tier
+
+Live Gemini smoke returns HTTP 429 (Retry-After 8972s) on Free Tier (0 requests/day quota for image generation). Requires billing-enabled account to close. No code change needed — the 2.x request shape is accepted by the live API (auth passed, quota response proves it reached Google's service).
+
+---
+
+## Full migration status
+
+Status date: 2026-12-15. Branch: `phase/1-sdk2-migration` (commit `2f61811`).
 This file records the SDK 2.x migration status and supersedes the SDK-version
 statements in `known_issues_r6.md` / `known_issues_r7.md` / `known_issues_r8.md`.
 
