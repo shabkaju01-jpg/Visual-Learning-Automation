@@ -291,6 +291,7 @@ CYCLE TEST: ALL PASSED
 $ py -3.11 -c "from google import genai; print(genai.__version__)"
 1.75.0
 ```
+(Historical R6 record — superseded 2026-12-15 by the SDK 2.x migration; installed version is now 2.34.0, see `test_execution_report_sdk2.md`.)
 
 ```
 $ py -3.11 -c "from PIL import Image; print('Pillow OK')"

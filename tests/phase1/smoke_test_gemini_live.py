@@ -37,7 +37,14 @@ def _google_genai_version() -> str:
     """Return the installed google-genai version, or a marker when absent."""
     try:
         from importlib.metadata import version
-        return version("google-genai")
+        reported = version("google-genai")
+        if reported:
+            return reported
+    except Exception:
+        pass
+    try:
+        from google import genai
+        return str(getattr(genai, "__version__", "unknown"))
     except Exception:
         return "not installed"
 

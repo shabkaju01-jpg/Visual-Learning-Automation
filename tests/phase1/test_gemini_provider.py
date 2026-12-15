@@ -36,7 +36,7 @@ from image_generation.exceptions import (
 def _make_config(api_key="test-key-abc") -> ImageGenerationConfig:
     return ImageGenerationConfig(
         api_key=api_key,
-        model="gemini-nano-banana-3",
+        model="gemini-nano-banana-2.1",
         image_size="1K",
         aspect_ratio="4:3",
         max_retries=3,
@@ -63,6 +63,24 @@ class _FakeSDKException(Exception):
     def __init__(self, msg, status_code=None):
         super().__init__(msg)
         self.status_code = status_code
+
+
+def _genai_types_stub():
+    """Minimal google.genai.types stand-in exposing HttpOptions/HttpRetryOptions."""
+    types_mod = types.ModuleType("google.genai.types")
+
+    class HttpOptions:
+        def __init__(self, timeout=None, retry_options=None):
+            self.timeout = timeout
+            self.retry_options = retry_options
+
+    class HttpRetryOptions:
+        def __init__(self, attempts=None):
+            self.attempts = attempts
+
+    types_mod.HttpOptions = HttpOptions
+    types_mod.HttpRetryOptions = HttpRetryOptions
+    return types_mod
 
 
 def _build_mock_genai(output_data: bytes | None = None, side_effect=None):
@@ -97,6 +115,7 @@ def _build_mock_genai(output_data: bytes | None = None, side_effect=None):
 
     client_cls = MagicMock(return_value=client_instance)
     genai_mod.Client = client_cls
+    genai_mod.types = _genai_types_stub()
 
     # Wrap in google package stub so "from google import genai" works
     google_mod = types.ModuleType("google")
@@ -109,12 +128,14 @@ def _install_genai(output_data=None, side_effect=None):
     google_mod, genai_mod = _build_mock_genai(output_data=output_data, side_effect=side_effect)
     sys.modules["google"] = google_mod
     sys.modules["google.genai"] = genai_mod
+    sys.modules["google.genai.types"] = genai_mod.types
     # Evict the real provider so its deferred import picks up our stub
     sys.modules.pop("image_generation.providers.gemini", None)
 
     def _cleanup():
         sys.modules.pop("google", None)
         sys.modules.pop("google.genai", None)
+        sys.modules.pop("google.genai.types", None)
         sys.modules.pop("image_generation.providers.gemini", None)
 
     return _cleanup
@@ -148,6 +169,115 @@ class TestGeminiProviderSuccess(unittest.TestCase):
             self.assertEqual(provider.provider_name, "gemini")
         finally:
             cleanup()
+
+
+class TestInteractionsRequestShapeSdk2(unittest.TestCase):
+    """SDK 2.x request shape: client.interactions.create() with image response_format."""
+
+    def test_create_uses_interactions_api_with_image_response_format(self):
+        """interactions.create receives model, input, response_format dict and timeout."""
+        raw = _valid_png_bytes()
+        cleanup = _install_genai(output_data=raw)
+        try:
+            from image_generation.providers.gemini import GeminiImageProvider
+            config = _make_config()
+            provider = GeminiImageProvider(config)
+            provider.generate("An educational diagram", 1, timeout=90.0)
+
+            create_call = provider._client.interactions.create
+            self.assertTrue(create_call.called, "interactions.create must be called")
+            kwargs = create_call.call_args.kwargs
+            self.assertEqual(kwargs.get("model"), config.model)
+            self.assertEqual(kwargs.get("input"), "An educational diagram")
+            self.assertEqual(
+                kwargs.get("response_format"),
+                {
+                    "type": "image",
+                    "mime_type": "image/jpeg",
+                    "aspect_ratio": config.aspect_ratio,
+                    "image_size": config.image_size,
+                },
+            )
+            self.assertEqual(kwargs.get("timeout"), 90.0)
+        finally:
+            cleanup()
+
+    def test_create_call_has_no_legacy_or_deprecated_arguments(self):
+        """No generate_content/response_modalities/response_mime_type in the call."""
+        raw = _valid_png_bytes()
+        cleanup = _install_genai(output_data=raw)
+        try:
+            from image_generation.providers.gemini import GeminiImageProvider
+            provider = GeminiImageProvider(_make_config())
+            provider.generate("prompt", 1)
+            kwargs = provider._client.interactions.create.call_args.kwargs
+            self.assertEqual(
+                set(kwargs.keys()),
+                {"model", "input", "response_format", "timeout"},
+                "interactions.create kwargs must be exactly the 2.x image shape",
+            )
+            # Legacy/deprecated surfaces must never be used.
+            self.assertFalse(hasattr(provider._client, "models") and
+                             provider._client.models.generate_content.called)
+        finally:
+            cleanup()
+
+    def test_client_constructed_with_api_key_kwarg(self):
+        """genai.Client receives api_key plus the retry/timeout HttpOptions."""
+        raw = _valid_png_bytes()
+        cleanup = _install_genai(output_data=raw)
+        try:
+            from image_generation.providers.gemini import GeminiImageProvider
+            config = _make_config()
+            GeminiImageProvider(config)
+            client_cls = sys.modules["google.genai"].Client
+            self.assertTrue(client_cls.called, "genai.Client must be constructed")
+            kwargs = client_cls.call_args.kwargs
+            self.assertEqual(set(kwargs.keys()), {"api_key", "http_options"})
+            self.assertEqual(kwargs["api_key"], config.api_key)
+            http_options = kwargs["http_options"]
+            self.assertEqual(http_options.timeout, config.request_timeout_secs * 1000)
+            self.assertEqual(http_options.retry_options.attempts, 0)
+        finally:
+            cleanup()
+
+
+class TestProviderCallBounded(unittest.TestCase):
+    """generate() must return within the caller's per-request timeout."""
+
+    def test_sdk_call_overrun_maps_to_timeout_error(self):
+        """A create() that never returns is bounded by generate(timeout)."""
+        import time as _time
+        google_mod = types.ModuleType("google")
+        genai_mod = types.ModuleType("google.genai")
+        client_instance = MagicMock()
+
+        def _slow_create(**kwargs):
+            _time.sleep(3.0)
+            return MagicMock()
+
+        client_instance.interactions.create = MagicMock(side_effect=_slow_create)
+        genai_mod.Client = MagicMock(return_value=client_instance)
+        genai_mod.types = _genai_types_stub()
+        google_mod.genai = genai_mod
+        sys.modules["google"] = google_mod
+        sys.modules["google.genai"] = genai_mod
+        sys.modules["google.genai.types"] = genai_mod.types
+        sys.modules.pop("image_generation.providers.gemini", None)
+        try:
+            from image_generation.providers.gemini import GeminiImageProvider
+            from image_generation.exceptions import GeminiTimeoutError
+            provider = GeminiImageProvider(_make_config())
+            started = _time.monotonic()
+            with self.assertRaises(GeminiTimeoutError):
+                provider.generate("prompt", 1, timeout=0.3)
+            elapsed = _time.monotonic() - started
+            self.assertLess(elapsed, 2.0, "generate() must bound the SDK call by its timeout")
+        finally:
+            sys.modules.pop("google", None)
+            sys.modules.pop("google.genai", None)
+            sys.modules.pop("google.genai.types", None)
+            sys.modules.pop("image_generation.providers.gemini", None)
 
 
 class TestGeminiProviderAuthError(unittest.TestCase):
@@ -290,6 +420,7 @@ class TestGeminiProviderEmptyResponse(unittest.TestCase):
         interaction.output_image.data = None
         client_instance.interactions.create.return_value = interaction
         genai_mod.Client = MagicMock(return_value=client_instance)
+        genai_mod.types = _genai_types_stub()
         google_mod.genai = genai_mod
         sys.modules["google"] = google_mod
         sys.modules["google.genai"] = genai_mod
@@ -302,6 +433,7 @@ class TestGeminiProviderEmptyResponse(unittest.TestCase):
         finally:
             sys.modules.pop("google", None)
             sys.modules.pop("google.genai", None)
+            sys.modules.pop("google.genai.types", None)
             sys.modules.pop("image_generation.providers.gemini", None)
 
 
@@ -318,6 +450,7 @@ class TestGeminiProviderNoCandidates(unittest.TestCase):
         interaction.output_image = None
         client_instance.interactions.create.return_value = interaction
         genai_mod.Client = MagicMock(return_value=client_instance)
+        genai_mod.types = _genai_types_stub()
         google_mod.genai = genai_mod
         sys.modules["google"] = google_mod
         sys.modules["google.genai"] = genai_mod
@@ -330,6 +463,7 @@ class TestGeminiProviderNoCandidates(unittest.TestCase):
         finally:
             sys.modules.pop("google", None)
             sys.modules.pop("google.genai", None)
+            sys.modules.pop("google.genai.types", None)
             sys.modules.pop("image_generation.providers.gemini", None)
 
 
@@ -354,6 +488,46 @@ class TestGeminiProviderEnvIsolation(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Tests: SDK 2.x — config model/size surfaces (2.x Interactions enums)
+# ---------------------------------------------------------------------------
+
+class TestSdk2ConfigModelAndSizeValidation(unittest.TestCase):
+    """GEMINI_IMAGE_MODEL / GEMINI_IMAGE_SIZE validation matches the 2.x enums."""
+
+    def test_8k_image_size_is_invalid_and_resets_to_default(self):
+        """8K is not a 2.x image_size value → resets to the default 1K."""
+        import os
+        from image_generation.config import _load_config
+        with patch.dict(os.environ, {"GEMINI_IMAGE_SIZE": "8K"}, clear=True):
+            config = _load_config()
+        self.assertEqual(config.image_size, "1K")
+
+    def test_512_image_size_is_valid(self):
+        """512 is a documented 2.x image_size value and is accepted."""
+        import os
+        from image_generation.config import _load_config
+        with patch.dict(os.environ, {"GEMINI_IMAGE_SIZE": "512"}, clear=True):
+            config = _load_config()
+        self.assertEqual(config.image_size, "512")
+
+    def test_nano_banana_3_model_is_not_valid_in_2x_and_resets_to_default(self):
+        """gemini-nano-banana-3 is absent from the 2.x model enum → default model."""
+        import os
+        from image_generation.config import _load_config
+        with patch.dict(os.environ, {"GEMINI_IMAGE_MODEL": "gemini-nano-banana-3"}, clear=True):
+            config = _load_config()
+        self.assertEqual(config.model, "gemini-nano-banana-2.1")
+
+    def test_default_model_is_a_verified_2x_enum_id(self):
+        """With no GEMINI_IMAGE_MODEL set, the default is gemini-nano-banana-2.1."""
+        import os
+        from image_generation.config import _load_config
+        with patch.dict(os.environ, {}, clear=True):
+            config = _load_config()
+        self.assertEqual(config.model, "gemini-nano-banana-2.1")
+
+
+# ---------------------------------------------------------------------------
 # Tests: R5-02 — os.environ not mutated; TypeError raises GeminiDependencyError
 # ---------------------------------------------------------------------------
 
@@ -369,6 +543,7 @@ class TestConstructorNoEnvMutation(unittest.TestCase):
             raise TypeError("unexpected keyword argument 'api_key'")
 
         genai_mod.Client = _client_raises_type_error
+        genai_mod.types = _genai_types_stub()
         google_mod.genai = genai_mod
         sys.modules["google"] = google_mod
         sys.modules["google.genai"] = genai_mod
@@ -383,11 +558,23 @@ class TestConstructorNoEnvMutation(unittest.TestCase):
         finally:
             sys.modules.pop("google", None)
             sys.modules.pop("google.genai", None)
+            sys.modules.pop("google.genai.types", None)
             sys.modules.pop("image_generation.providers.gemini", None)
 
         env_after = dict(os.environ)
         self.assertEqual(env_before, env_after, "os.environ must not be modified on TypeError")
-        self.assertNotIn("GEMINI_API_KEY", os.environ)
+        # The constructor must never inject or rewrite GEMINI_API_KEY: if the
+        # variable was absent before construction it must remain absent, and if
+        # the harness itself exposes one (e.g. a persistent user env var), its
+        # value must be byte-for-byte unchanged afterwards.
+        if "GEMINI_API_KEY" in env_before:
+            self.assertEqual(
+                env_after.get("GEMINI_API_KEY"),
+                env_before["GEMINI_API_KEY"],
+                "GEMINI_API_KEY must not be rewritten by the constructor",
+            )
+        else:
+            self.assertNotIn("GEMINI_API_KEY", os.environ)
 
     def test_constructor_raises_dependency_error_on_type_error(self):
         """When genai.Client raises TypeError, GeminiDependencyError is raised (not swallowed)."""
@@ -398,6 +585,7 @@ class TestConstructorNoEnvMutation(unittest.TestCase):
             raise TypeError("unexpected keyword argument 'api_key'")
 
         genai_mod.Client = _client_raises_type_error
+        genai_mod.types = _genai_types_stub()
         google_mod.genai = genai_mod
         sys.modules["google"] = google_mod
         sys.modules["google.genai"] = genai_mod
@@ -412,6 +600,7 @@ class TestConstructorNoEnvMutation(unittest.TestCase):
         finally:
             sys.modules.pop("google", None)
             sys.modules.pop("google.genai", None)
+            sys.modules.pop("google.genai.types", None)
             sys.modules.pop("image_generation.providers.gemini", None)
 
 
@@ -656,7 +845,7 @@ class TestApiKeyNotInChainOrTraceback(unittest.TestCase):
         fake_key = "FAKE-KEY-META-5555"
         config = ImageGenerationConfig(
             api_key=fake_key,
-            model="gemini-nano-banana-3",
+            model="gemini-nano-banana-2.1",
             image_size="1K",
             aspect_ratio="4:3",
             max_retries=0,

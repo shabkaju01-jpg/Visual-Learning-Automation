@@ -14,7 +14,7 @@
 |---|---|
 | Python | 3.11.9 |
 | Pillow | 13.0.0 |
-| google-genai | 1.75.0 |
+| google-genai | 1.75.0 (historical R7 record; superseded 2026-12-15 by SDK 2.34.0 — see `test_execution_report_sdk2.md`) |
 | pytest | 9.2.0 |
 | Platform | Windows-10-10.0.26300-SP0 |
 | Builder port | 8765 (running) |

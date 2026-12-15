@@ -12,7 +12,7 @@
 **Severity:** High (deployment blocker)  
 **Component:** `image_generation/providers/gemini.py`, `image_generation/config.py`
 
-The model identifier `gemini-nano-banana-3` and the full Gemini API surface (`client.interactions.create()`, `response_format={...}`) have not been verified with a live API call. All API-shape claims in `gemini_api_feasibility.md` and `model_comparison.md` are based on Wave 1 research (2025-07) and carry UNVERIFIED markers.
+The model identifier `gemini-nano-banana-3` and the full Gemini API surface (`client.interactions.create()`, `response_format={...}`) have not been verified with a live API call. All API-shape claims in `gemini_api_feasibility.md` and `model_comparison.md` are based on Wave 1 research (2025-07) and carry UNVERIFIED markers. Superseded 2026-12-15: the SDK 2.x migration re-based these claims on the 2.x SDK surface; see `docs/phase1/known_issues_sdk2.md`.
 
 **Before production deployment:**
 1. Set `GEMINI_API_KEY` in `.env` (project root)

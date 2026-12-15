@@ -77,7 +77,7 @@ The WARNING-level log message enables operators to distinguish a misconfigured b
 **Description:**
 The model `gemini-2.5-flash-image` is intentionally excluded from the five-entry allowlist. The feasibility research (Section 1, `docs/phase1/gemini_api_feasibility.md`) documents it as a legacy model with a recommended migration path to `gemini-3.1-flash-lite-image`.
 
-If a user sets `GEMINI_IMAGE_MODEL=gemini-2.5-flash-image`, the config validator logs a WARNING and falls back to the default `gemini-nano-banana-3`.
+If a user sets `GEMINI_IMAGE_MODEL=gemini-2.5-flash-image`, the config validator logs a WARNING and falls back to the default `gemini-nano-banana-2.1`.
 
 **Impact:**
 Users who have existing tooling or documentation referencing `gemini-2.5-flash-image` will silently get a different model. The WARNING log provides visibility.

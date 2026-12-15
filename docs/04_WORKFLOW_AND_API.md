@@ -575,7 +575,7 @@ When image generation was requested, `build_manifest.json` gains an `image_gener
   "rendering_mode": "full",
   "image_generation": {
     "mode": "gemini",
-    "model": "gemini-nano-banana-3",
+    "model": "gemini-nano-banana-2.1",
     "images": [
       {
         "index": 1,

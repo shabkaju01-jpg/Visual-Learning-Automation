@@ -13,23 +13,27 @@ from functools import lru_cache
 
 logger = logging.getLogger(__name__)
 
+# Model ids present in the google-genai 2.x Interactions `Model` enum.
+# gemini-nano-banana-3 is intentionally excluded: it is not in the 2.x enum
+# (SDK 2.x research §3); gemini-2.5-flash-image is excluded as a legacy model.
 _VALID_MODELS = {
-    "gemini-nano-banana-3",
     "gemini-nano-banana-2.1",
     "gemini-3.1-flash-image",
     "gemini-3.1-flash-lite-image",
     "gemini-3-pro-image",
+    "nano-banana-pro-preview",
 }
-# gemini-2.5-flash-image is intentionally excluded: legacy model, see feasibility research §1.
 
-_DEFAULT_MODEL = "gemini-nano-banana-3"
+_DEFAULT_MODEL = "gemini-nano-banana-2.1"
 _DEFAULT_IMAGE_SIZE = "1K"
 _DEFAULT_ASPECT_RATIO = "4:3"
 _DEFAULT_MAX_RETRIES = 3
 _DEFAULT_TIMEOUT_SECS = 90
 _DEFAULT_TOTAL_TIMEOUT_SECS = 240
 
-_VALID_SIZES = {"1K", "2K", "4K", "8K"}
+# Valid image_size values in the 2.x Interactions ImageResponseFormat enum:
+# "512", "1K", "2K", "4K". There is no "8K" value in the 2.x surface.
+_VALID_SIZES = {"512", "1K", "2K", "4K"}
 _VALID_RATIOS = {
     "1:1", "4:3", "16:9", "3:2", "2:3", "3:4", "4:5", "5:4", "9:16", "21:9"
 }
@@ -98,15 +102,6 @@ def _load_config() -> ImageGenerationConfig:
         total_timeout_secs = int(os.environ.get("GEMINI_IMAGE_TOTAL_TIMEOUT_SECS", _DEFAULT_TOTAL_TIMEOUT_SECS))
     except (ValueError, TypeError):
         total_timeout_secs = _DEFAULT_TOTAL_TIMEOUT_SECS
-
-    # Cross-validation: 8K size is only supported by gemini-nano-banana-3
-    if image_size == "8K" and model != "gemini-nano-banana-3":
-        logger.warning(
-            "GEMINI_IMAGE_SIZE=8K is only supported by gemini-nano-banana-3; "
-            "resetting image_size to '4K' (current model: %s)",
-            model,
-        )
-        image_size = "4K"
 
     return ImageGenerationConfig(
         api_key=api_key,

@@ -194,13 +194,13 @@ Phase 1 is DONE when every criterion below is met. Each criterion is independent
 
 ---
 
-## AC-15 — 8K / model cross-validation in config
+## AC-15 — invalid 8K image_size rejected in config (SDK 2.x)
 
-**Test action:** Set `GEMINI_IMAGE_MODEL=gemini-3.1-flash-lite-image` and `GEMINI_IMAGE_SIZE=8K`, then start the service and POST `/build` with `"image_provider": "gemini"` (mock provider).
+**Test action:** Set `GEMINI_IMAGE_SIZE=8K`, then start the service and POST `/build` with `"image_provider": "gemini"` (mock provider).
 
 **Expected results:**
-1. Application logs contain a WARNING-level message mentioning `8K` and that `image_size` has been reset to `4K`.
-2. The mock provider receives a `response_format` dict with `"image_size": "4K"` (not `"8K"`). The `response_format` parameter is part of the `client.interactions.create()` Interactions API call — this is the correct parameter name for image configuration.
+1. Application logs contain a WARNING-level message mentioning `8K` and that `image_size` has been reset to `1K` (`8K` is not a value in the 2.x Interactions `image_size` enum; valid values are `512`, `1K`, `2K`, `4K`).
+2. The mock provider receives a `response_format` dict with `"image_size": "1K"` (not `"8K"`). The `response_format` parameter is part of the `client.interactions.create()` Interactions API call — this is the correct parameter name for image configuration.
 
 ---
 

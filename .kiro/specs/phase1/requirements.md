@@ -4,7 +4,7 @@
 **Phase:** 1 — Gemini Image Generation
 **Base branch:** phase1-gemini worktree (built on Phase 0 corrections)
 **Date:** 2025-07
-**Revision:** 6 — Wave 1: API architecture decision confirmed (Option A: Gemini Developer API, `gemini-nano-banana-3`, `genai.Client(api_key=...)`, `google-genai>=1.0,<2`)
+**Revision:** 6 — Wave 1 decision (Option A: Gemini Developer API, `genai.Client(api_key=...)`) — **updated 2026-12-15 for the SDK 2.x migration: pin `google-genai>=2.34.0,<3`, default model `gemini-nano-banana-2.1`**
 
 ---
 
@@ -34,11 +34,11 @@ When `image_provider` is `"manual"`, the request body must include a `manual_ima
 
 ### REQ-4 — Gemini image generation flow
 
-When `image_provider` is `"gemini"` and `GEMINI_API_KEY` is set and the account has billing enabled (Tier 1+), the service calls the Gemini Interactions API once per illustration prompt, using the model `gemini-nano-banana-3` by default. Generated image bytes are decoded from the base64 response and saved to disk as `illustration_<N>.jpg` files inside the build output folder.
+When `image_provider` is `"gemini"` and `GEMINI_API_KEY` is set and the account has billing enabled (Tier 1+), the service calls the Gemini Interactions API once per illustration prompt, using the model `gemini-nano-banana-2.1` by default (verified 2.x Interactions model enum). Generated image bytes are decoded from the base64 response and saved to disk as `illustration_<N>.jpg` files inside the build output folder.
 
 ### REQ-5 — Default model, resolution, and cross-validation
 
-The default model is `gemini-nano-banana-3`. The default resolution is `1K` (1024 × 1024). The default aspect ratio is `4:3`. Both can be overridden via environment variables `GEMINI_IMAGE_MODEL`, `GEMINI_IMAGE_SIZE`, and `GEMINI_IMAGE_ASPECT_RATIO` respectively, with the values validated against the allowed sets from the feasibility research. The model allowlist contains five values: `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`. The sixth documented model, `gemini-2.5-flash-image`, is intentionally excluded because the feasibility research (Section 1) documents it as a legacy model with a recommended migration path to `gemini-3.1-flash-lite-image`. Because `image_size="8K"` is only valid for `gemini-nano-banana-3` (feasibility research Section 7), `config.py` must cross-validate these two fields: if `GEMINI_IMAGE_SIZE=8K` is combined with any model other than `gemini-nano-banana-3`, the image size is silently reset to `"4K"` with a WARNING-level log.
+The default model is `gemini-nano-banana-2.1` (verified in the SDK 2.x Interactions `Model` enum; `gemini-nano-banana-3` is absent from that enum). The default resolution is `1K`. The default aspect ratio is `4:3`. Both can be overridden via environment variables `GEMINI_IMAGE_MODEL`, `GEMINI_IMAGE_SIZE`, and `GEMINI_IMAGE_ASPECT_RATIO` respectively, with the values validated against the SDK 2.x enums. The model allowlist contains five values: `gemini-nano-banana-2.1`, `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, `nano-banana-pro-preview`. `gemini-2.5-flash-image` remains excluded as a legacy model. Valid `image_size` values are `512`, `1K`, `2K`, `4K`; `8K` is not a valid 2.x value and is rejected with a WARNING-level log and a reset to `1K`.
 
 ### REQ-6 — Retry, timeout, and total budget
 
@@ -159,14 +159,14 @@ Generated images carry Google's invisible SynthID watermark. This is documented 
 
 ### REQ-NF-6 — SDK version constraint
 
-The `google-genai` Python package must be pinned to `>=3.9,<4`. Version 3.9.0 is the latest stable release as of research date 2025-07-15 (source: `https://pypi.org/pypi/google-genai/json`). The upper-bound `<4` guards against breaking changes in a future major version. The SDK is imported as `from google import genai`. This version constraint must appear in `requirements.txt` as:
+The `google-genai` Python package must be pinned to `>=2.34.0,<3`. The server rejects the legacy 1.x Interactions schema (live HTTP 400, 2026-12-15), so the lower bound is the newest stable release in the 2.x line, `2.34.0` (source: `https://pypi.org/pypi/google-genai/json`, re-checked 2026-12-15). The upper bound `<3` follows the SDK README guidance to pin below 3.0.0 (3.x flips the default API version and HTTP client). The SDK requires Python >= 3.11. The SDK is imported as `from google import genai`. This version constraint must appear in `requirements.txt` as:
 
 ```
 # Optional: required for Gemini image generation (image_provider=gemini)
-google-genai>=1.0,<2
+google-genai>=2.34.0,<3
 ```
 
-The `api_key` constructor kwarg (`genai.Client(api_key=...)`) is confirmed to work in `google-genai>=1.0.0`. No `TypeError` fallback and no `os.environ` mutation for the API key is needed or permitted.
+The `api_key` constructor kwarg (`genai.Client(api_key=...)`) is confirmed to work in `google-genai>=2.0.0`. No `TypeError` fallback and no `os.environ` mutation for the API key is needed or permitted.
 
 ### REQ-NF-7 — API key never in logs, exceptions, or output files
 
@@ -203,7 +203,7 @@ See `acceptance_criteria.md` for the complete, testable list.
 
 ## Assumptions
 
-1. The Gemini API model IDs documented in `gemini_api_feasibility.md` (`gemini-nano-banana-3`, etc.) are accurate as of research date 2025-07.
+1. The Gemini API model IDs documented in `gemini_api_feasibility.md` are accurate as of research date 2025-07; the SDK 2.x migration (2026-12-15) restricts configurable models to the verified 2.x enum ids.
 2. The `google-genai` SDK encapsulates the Interactions API endpoint internally. No direct HTTPS calls to `generativelanguage.googleapis.com` are made by VLAS code.
 3. The `google-genai` Python SDK is installable in the target environment via `pip install google-genai`.
 4. The existing `local_builder.py` server remains the deployment unit; no containerisation or new server process is introduced in Phase 1.
@@ -215,7 +215,7 @@ See `acceptance_criteria.md` for the complete, testable list.
 
 | Finding | Action |
 |---|---|
-| **F-04 (HIGH)** — SDK version constraint | **Addressed.** REQ-NF-6 added: `google-genai>=1.0,<2` version constraint, confirmed `api_key` kwarg support, no `TypeError`/env-mutation fallback. |
+| **F-04 (HIGH)** — SDK version constraint | **Addressed.** REQ-NF-6 added: `google-genai>=2.34.0,<3` version constraint, confirmed `api_key` kwarg support, no `TypeError`/env-mutation fallback. |
 | **F-08 (MEDIUM)** — API key redaction | **Addressed.** REQ-NF-7 added: key must never appear in logs, exceptions, or any generated file. |
 
 ## Review Response Notes (Revision 4)
@@ -233,11 +233,11 @@ See `acceptance_criteria.md` for the complete, testable list.
 | Item | Verification | Outcome |
 |---|---|---|
 | **API surface selection (Option A vs B)** | Official docs confirm Imagen is shut down; Nano Banana models are available on Developer API | **Option A selected and confirmed.** No requirements changes needed. |
-| **Default model `gemini-nano-banana-3`** | Confirmed in `aistudio.google.com/docs/image-generation` model selection section | **Correct. No change.** |
-| **SDK version `google-genai>=1.0,<2`** | 3.9.0 is current stable release on PyPI (`pypi.org/pypi/google-genai/json`) | **Correct. No change.** |
+| **Default model `gemini-nano-banana-2.1`** | `gemini-nano-banana-3` is absent from the SDK 2.x Interactions `Model` enum; `gemini-nano-banana-2.1` is present | **Updated 2026-12-15 (SDK 2.x migration).** Default model changed to `gemini-nano-banana-2.1`. |
+| **SDK version `google-genai>=2.34.0,<3`** | Legacy 1.x Interactions schema rejected live with HTTP 400; `2.34.0` is the newest stable 2.x release (`pypi.org/pypi/google-genai/json`) | **Updated 2026-12-15.** Pin migrated to the 2.x SDK line. |
 | **`GEMINI_API_KEY` env var** | SDK README "Create a client": `genai.Client(api_key='GEMINI_API_KEY')` — API key name confirmed | **Correct. No change.** |
-| **`GEMINI_IMAGE_MODEL` default** | `gemini-nano-banana-3` is confirmed latest Nano Banana model | **Correct. No change.** |
+| **`GEMINI_IMAGE_MODEL` default** | `gemini-nano-banana-2.1` verified in the 2.x model enum | **Updated 2026-12-15.** Default is `gemini-nano-banana-2.1`. |
 | **`GEMINI_IMAGE_SIZE` default `1K`** | `1K` confirmed supported on all Nano Banana models | **Correct. No change.** |
 | **`GEMINI_IMAGE_ASPECT_RATIO` default `4:3`** | `4:3` confirmed in supported aspect ratio set | **Correct. No change.** |
 | **`response_format` parameter** | Confirmed used in multi-turn Python example for format/size control | **Correct. No change.** |
-| **8K cross-validation** | 8K confirmed as `gemini-nano-banana-3`-only feature | **Correct. No change.** |
+| **8K cross-validation** | `8K` is not a value in the 2.x `image_size` enum (`512`, `1K`, `2K`, `4K`) | **Updated 2026-12-15.** Cross-validation removed; `8K` is rejected by the size allowlist. |

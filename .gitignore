@@ -7,3 +7,6 @@ automation/.phase_status/
 .env
 __pycache__/
 *.pyc
+
+.sdk2_builder_out.log
+.sdk2_builder_err.log

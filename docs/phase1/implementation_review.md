@@ -12,34 +12,32 @@ This document is a component-by-component technical review of the Phase 1 implem
 ## 1. `image_generation/config.py`
 
 ### Design intent
-Reads environment variables at startup into a frozen `ImageGenerationConfig` dataclass. Validates all fields against allowlists. Applies 8K/model cross-validation. Returns a cached instance via `get_config()` using `functools.lru_cache`.
+Reads environment variables at startup into a frozen `ImageGenerationConfig` dataclass. Validates all fields against allowlists (2.x model ids; sizes `512/1K/2K/4K`). Returns a cached instance via `get_config()` using `functools.lru_cache`.
 
 ### Implementation
 - `ImageGenerationConfig` is defined as `@dataclass(frozen=True)` with seven fields: `api_key`, `model`, `image_size`, `aspect_ratio`, `max_retries`, `request_timeout_secs`, `total_timeout_secs`.
-- `_load_config()` reads each env var, validates against the declared allowsets, logs WARNING on invalid values, and applies cross-validation.
+- `_load_config()` reads each env var, validates against the declared allowsets, and logs WARNING on invalid values.
 - `get_config()` wraps `_load_config()` with `@lru_cache(maxsize=1)`.
 - API key is never logged — any log line uses `"[REDACTED]"` (the key is only read; it is not passed to any log statement).
 
 ### Model allowlist (five entries)
 ```python
 _VALID_MODELS = {
-    "gemini-nano-banana-3",
     "gemini-nano-banana-2.1",
     "gemini-3.1-flash-image",
     "gemini-3.1-flash-lite-image",
     "gemini-3-pro-image",
+    "nano-banana-pro-preview",
 }
+# All five ids verified in the SDK 2.x Interactions Model enum (2026-12-15).
+# gemini-nano-banana-3 excluded: absent from the 2.x enum.
 # gemini-2.5-flash-image excluded: legacy model, see feasibility research §1.
 ```
 
-### Cross-validation
+### 8K handling (SDK 2.x)
 ```python
-if image_size == "8K" and model != "gemini-nano-banana-3":
-    logger.warning(
-        "GEMINI_IMAGE_SIZE=8K is only supported by gemini-nano-banana-3; "
-        "resetting image_size to '4K' (current model: %s)", model,
-    )
-    image_size = "4K"
+# "8K" is not a value in the 2.x image_size enum (512, 1K, 2K, 4K);
+# GEMINI_IMAGE_SIZE=8K fails the size allowlist and resets to "1K".
 ```
 
 ### Notes

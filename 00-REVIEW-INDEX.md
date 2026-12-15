@@ -77,4 +77,4 @@ This is the Revision 7 review archive for the VLAS Phase 1 Gemini Image Generati
 
 ## Remaining Deployment Blocker
 
-**KI-R7-1:** Gemini live API verification pending. The model `gemini-nano-banana-3` has not been confirmed available via a live API call. Treat all API-shape claims as UNVERIFIED until `tests/phase1/smoke_test_gemini_live.py` passes with a valid `GEMINI_API_KEY`.
+**KI-R8-1:** Gemini live API verification pending as of Revision 8 (SDK 1.x pin; the Interactions schema was rejected live with HTTP 400). The SDK 2.x migration (see `docs/phase1/known_issues_sdk2.md`) retargets the verified `gemini-nano-banana-2.1` model; live status is tracked there.

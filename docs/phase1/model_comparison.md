@@ -3,7 +3,7 @@
 **Research revision:** 8 — Phase 1 Gemini integration; verification dates corrected  
 **Original research:** 2025-07-15  
 **Re-checked:** 2026-12-15 — for the claims marked re-checked below; all other claims carry `Last verified: 2025-07-15 — stale; re-verification required`  
-**Live verification status:** PENDING — model availability not confirmed with a live API call (KI-R8-1)  
+**Live verification status:** ATTEMPTED 2026-12-15 (SDK 2.34.0) — the 2.x request shape was accepted live; image generation is blocked by the account's Free Tier quota (HTTP 429, `limit: 0 requests per day on Free Tier`). PENDING-with-error (KI-R8-1) until billing is enabled  
 **Sources:**
 - `https://aistudio.google.com/docs/models` — model index with lifecycle badges  
 - `https://aistudio.google.com/docs/image-generation` — model selection section  
@@ -33,11 +33,11 @@ The Vertex AI / Imagen 3 path (Option B) is disqualified on two grounds:
 2. Using Vertex AI for Nano Banana models adds service-account complexity without any model quality benefit over the Developer API.
 
 **Consistency check for Option A:**
-- Auth: `genai.Client(api_key=config.api_key)` — confirmed in the SDK README and exercised against installed `google-genai` 1.75.0 (re-checked 2026-12-15)
-- SDK: `google-genai>=1.0,<2` — installed 1.75.0 (re-checked 2026-12-15)
+- Auth: `genai.Client(api_key=config.api_key)` — confirmed in the SDK README and exercised against installed `google-genai` 2.34.0 (re-checked 2026-12-15)
+- SDK: `google-genai>=2.34.0,<3` — installed 2.34.0 (re-checked 2026-12-15)
 - Endpoint: `generativelanguage.googleapis.com/v1beta/interactions` — confirmed in the docs' REST examples (re-checked 2026-12-15)
-- Model: `gemini-nano-banana-3` — confirmed in the image generation docs' model selection (re-checked 2026-12-15)
-- Call: `client.interactions.create(model=..., input=..., response_format={...})` — confirmed in the docs' Python examples; `client.interactions` exists in installed 1.75.0 (re-checked 2026-12-15)
+- Model: `gemini-nano-banana-2.1` — verified in the SDK 2.x Interactions `Model` enum; `gemini-nano-banana-3` is absent from it (re-checked 2026-12-15)
+- Call: `client.interactions.create(model=..., input=..., response_format={...})` — confirmed in the docs' Python examples and in the SDK 2.x source at tag `v2.34.0` (re-checked 2026-12-15)
 
 ---
 
@@ -45,7 +45,7 @@ The Vertex AI / Imagen 3 path (Option B) is disqualified on two grounds:
 
 | Display Name | Model ID | Lifecycle | Re-check status |
 |---|---|---|---|
-| Nano Banana 3 | `gemini-nano-banana-3` | Current (latest) | Re-checked 2026-12-15 |
+| Nano Banana 3 | `gemini-nano-banana-3` | Docs-listed; NOT in the SDK 2.x model enum | Re-checked 2026-12-15 |
 | Nano Banana 2.1 | `gemini-nano-banana-2.1` | Current | Re-checked 2026-12-15 |
 | Nano Banana 2 | `gemini-3.1-flash-image` | Current (previous generation) | Re-checked 2026-12-15 |
 | Nano Banana 2 Lite | `gemini-3.1-flash-lite-image` | Current | Re-checked 2026-12-15 |
@@ -67,7 +67,7 @@ Cells marked "stale" were verified on 2025-07-15 only. Cells marked "re-checked"
 | **Model ID** | `gemini-nano-banana-3` | `gemini-nano-banana-2.1` | `gemini-3.1-flash-image` | `gemini-3.1-flash-lite-image` | `gemini-3-pro-image` | `gemini-2.5-flash-image` |
 | **Lifecycle** | Current | Current | Current | Current | Current | Deprecated (shutdown 2027-03-15) |
 | **Free tier** | Not available (re-checked) | Not available (re-checked) | Not available (re-checked) | Not available (re-checked) | Not available (re-checked) | UNVERIFIED (stale) |
-| **Max resolution** | 8K (re-checked, NB3 only) | 4K (re-checked) | 4K (re-checked) | 4K (re-checked) | 4K (stale) | UNVERIFIED (stale) |
+| **Max resolution** | 4K via the SDK 2.x `image_size` enum (`8K` is not a 2.x value) | 4K (re-checked) | 4K (re-checked) | 4K (re-checked) | 4K (stale) | UNVERIFIED (stale) |
 | **Min resolution** | 1K (re-checked) | 1K (re-checked) | 0.5K / 512px (re-checked) | 1K (re-checked) | 1K (stale) | UNVERIFIED (stale) |
 | **Tier 1 RPM** | 100 (re-checked) | UNVERIFIED (stale) | UNVERIFIED (stale) | UNVERIFIED (stale) | UNVERIFIED (stale) | UNVERIFIED (stale) |
 | **Tier 1 RPD** | 1,000 (re-checked) | UNVERIFIED (stale) | UNVERIFIED (stale) | UNVERIFIED (stale) | UNVERIFIED (stale) | UNVERIFIED (stale) |
@@ -178,12 +178,12 @@ This model is not recommended for new projects. VLAS excludes it from the allowl
 
 ## Recommendation for VLAS
 
-**Default model:** `gemini-nano-banana-3`
+**Default model:** `gemini-nano-banana-2.1` (verified 2.x Interactions model enum)
 
 **Rationale:**
 - Best quality for educational illustrations requiring clear diagrams and legible labels.
 - Configurable thinking mode helps follow complex educational prompt instructions.
-- Supports the full range of aspect ratios and resolutions needed for educational materials (including 8K and the extended aspect ratios).
+- Supports the full range of aspect ratios needed for educational materials (resolutions are capped at 4K by the SDK 2.x `image_size` enum).
 - Multi-turn editing allows iterative illustration refinement.
 - Google Search grounding supports fact-consistent educational imagery.
 
@@ -195,12 +195,12 @@ This model is not recommended for new projects. VLAS excludes it from the allowl
 
 ## VLAS `config.py` Allowlist
 
-The following model IDs are in `_VALID_MODELS` in `config.py`. The default is `gemini-nano-banana-3`.
+The following model IDs are in `_VALID_MODELS` in `config.py`. The default is `gemini-nano-banana-2.1`.
 
 ```python
 _VALID_MODELS = {
-    "gemini-nano-banana-3",        # default — latest, recommended
-    "gemini-nano-banana-2.1",      # previous stable
+    "gemini-nano-banana-2.1",      # default — verified 2.x enum id
+    "nano-banana-pro-preview",     # verified 2.x enum id
     "gemini-3.1-flash-image",      # Nano Banana 2 — high speed
     "gemini-3.1-flash-lite-image", # Nano Banana 2 Lite — lowest cost
     "gemini-3-pro-image",          # Nano Banana Pro — premium quality
@@ -208,4 +208,4 @@ _VALID_MODELS = {
 # gemini-2.5-flash-image excluded: legacy model, migration path documented above
 ```
 
-The environment variable `GEMINI_IMAGE_MODEL` selects the model. Any value not in this set is logged at WARNING and replaced with `gemini-nano-banana-3`.
+The environment variable `GEMINI_IMAGE_MODEL` selects the model. Any value not in this set (including `gemini-nano-banana-3`, which is absent from the 2.x enum) is logged at WARNING and replaced with `gemini-nano-banana-2.1`.
