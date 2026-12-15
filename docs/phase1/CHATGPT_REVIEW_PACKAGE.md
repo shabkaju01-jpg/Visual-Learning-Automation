@@ -48,15 +48,15 @@ Two pre-existing fallback tests that asserted the old `(0, 0)` behaviour and two
 
 ### Fix 3 — SDK dependency statements made consistent
 
-**Finding:** `requirements.txt` said `>=0.8,<2`, `model_comparison.md` said `>=3.9,<4`, and the R7 test report showed `1.75.0`.
+**Finding:** `requirements.txt` said `>=0.8,<2`, `model_comparison.md` said `>=3.9,<4`, and the R7 test report showed `1.75.0` (superseded 2026-12-15 by the SDK 2.x migration — installed 2.34.0; see `docs/phase1/known_issues_sdk2.md`).
 
-**Fix:** The tested strategy is the 1.x SDK: `requirements.txt` pins `google-genai>=1.0,<2` (explicit tested minimum, upper bound below 2). All documentation and specification version statements now agree, and the Revision 8 report's environment table records the actually installed `google-genai` 1.75.0 alongside Python 3.11.9, Pillow 13.0.0, and pytest 9.2.0. No documentation mixes versions.
+**Fix (R8, historical):** the then-tested strategy was the 1.x SDK — `requirements.txt` pinned `google-genai>=1.0,<2`. Superseded 2026-12-15 by the SDK 2.x migration: the pin is now `google-genai>=2.34.0,<3` with google-genai 2.34.0 installed (see `docs/phase1/known_issues_sdk2.md`). All documentation and specification version statements now agree, and the Revision 8 report's environment table records the then-installed `google-genai` 1.75.0 (superseded 2026-12-15 by the SDK 2.x migration — installed 2.34.0) alongside Python 3.11.9, Pillow 13.0.0, and pytest 9.2.0. No documentation mixes versions.
 
 ### Fix 4 — Exception chain suppressed to prevent API-key leakage
 
 **Finding:** The sanitised domain exception still chained the original SDK exception through `__cause__`; an SDK error whose args embed the raw API key could surface the credential via chained tracebacks.
 
-**Fix:** `image_generation/providers/gemini.py` no longer raises mapped domain exceptions from inside the active except block. `_map_exception()` returns the mapped domain exception (message redacted with `_redact_key()`, classification preserved in the domain exception type and status code), and `generate()` raises it after the except block, where no exception is being handled. Consequently both `__cause__` and `__context__` are `None` on every domain exception: raising `from None` inside the handler suppressed traceback display but still left the credential-bearing SDK exception reachable at `exc.__context__`. The two `GeminiDependencyError` sites in `__init__` follow the same raise-outside-the-handler pattern, and the constructor hint message now names the tested pin `google-genai>=1.0,<2`.
+**Fix:** `image_generation/providers/gemini.py` no longer raises mapped domain exceptions from inside the active except block. `_map_exception()` returns the mapped domain exception (message redacted with `_redact_key()`, classification preserved in the domain exception type and status code), and `generate()` raises it after the except block, where no exception is being handled. Consequently both `__cause__` and `__context__` are `None` on every domain exception: raising `from None` inside the handler suppressed traceback display but still left the credential-bearing SDK exception reachable at `exc.__context__`. The two `GeminiDependencyError` sites in `__init__` follow the same raise-outside-the-handler pattern, and the constructor hint message now names the tested pin `google-genai>=2.34.0,<3`.
 
 **Tests proving it (all PASS):**
 - `TestNoCauseOnDomainErrors::test_no_cause_on_auth_error`
@@ -108,7 +108,7 @@ Live Gemini smoke test: **PENDING** (`GEMINI_API_KEY` not set in the verificatio
 - [ ] The fallback parses PNG IHDR / JPEG SOF dimensions and never returns `(0, 0)` or accepts unknown dimensions
 - [ ] `_call_with_retry()` recomputes the per-attempt timeout from `deadline - time.monotonic()` before every SDK call
 - [ ] No SDK call is started once the deadline has passed; `GeminiTimeoutError` propagates and earlier successful images are preserved
-- [ ] `requirements.txt` pins `google-genai>=1.0,<2` and every doc/spec version statement agrees; the report records google-genai 1.75.0
+- [ ] `requirements.txt` pins `google-genai>=2.34.0,<3` and every doc/spec version statement agrees; the report records google-genai 1.75.0 (superseded by the SDK 2.x migration — installed 2.34.0)
 - [ ] Domain exceptions in `image_generation/providers/gemini.py` are raised outside the active except block: `__cause__` and `__context__` are both `None` on every mapped domain exception, so a key-bearing SDK exception is unreachable from the domain error
 - [ ] API key absent from domain exception message, args, `__cause__`, `__context__`, formatted traceback, captured logs, and `image_generation_metadata.json` (see `test_api_key_not_in_context`)
 - [ ] `smoke_test_gemini_live.py` never prints the key, builds its configuration through `image_generation.config.get_config()` (configured model, size, ratio, timeouts), validates via `ImageValidationService.validate()`, exits 0 on skip / 1 on failure, prints Python+SDK+model+status+dimensions+file-size, and is `__main__`-guarded
@@ -218,7 +218,7 @@ Phase 1 delivers:
 3. An orchestrator (`ImageGenerationService`) with per-image retry, exponential backoff, a total wall-clock budget guard, and a per-request timeout calculated from the remaining budget.
 4. Image byte validation (`ImageValidationService`) — magic bytes, minimum size, minimum pixel dimensions, full decode via Pillow (or pure-Python structural check as fallback).
 5. Metadata persistence (`ImageMetadataRepository`) — writes `image_generation_metadata.json` atomically.
-6. Configuration from environment variables (`ImageGenerationConfig` frozen dataclass) with field allowlists and 8K/model cross-validation.
+6. Configuration from environment variables (`ImageGenerationConfig` frozen dataclass) with field allowlists; since the SDK 2.x migration the `8K` image size is rejected by the size allowlist (`512/1K/2K/4K` are valid).
 7. Named constants for acceptance-tested log message strings (`constants.py`).
 8. Domain exception hierarchy (`exceptions.py`) rooted at `ImageGenerationError`.
 9. Extensions to `local_builder.py`: `validate_request()` gains `image_provider` and `manual_images` validation (including per-item base64 syntax check), `build()` calls `ImageGenerationService.run()` and injects results into the response and manifest, and `make_html()` embeds `<img>` tags or falls back to text-prompt cards.
@@ -291,7 +291,7 @@ No real Gemini API calls are made in any automated test.
 
 | ID | Summary | Severity |
 |---|---|---|
-| KI-R6-1 | Gemini model names (`gemini-nano-banana-3` etc.) are from Wave 1 research; actual availability must be verified with a live API key before production use | Medium |
+| KI-R6-1 | Gemini model names (`gemini-nano-banana-3` etc.) are from Wave 1 research; actual availability must be verified with a live API key before production use — superseded 2026-12-15: configurable models are now the verified 2.x enum ids (see `docs/phase1/known_issues_sdk2.md`) | Medium |
 | KI-R6-2 | `test_pipeline_integration.py` and `test_regression_phase1.py` require the builder to be running; will skip in bare CI environments without a process management step | Low |
 | KI-R6-3 | Total generation budget (default 300 s) can be exhausted by a single image that times out every retry (worst case ~367 s). Remaining images marked `failed/generation_budget_exceeded`. Operators must set `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS` ≥ 360 s. | Medium |
 | KI-R6-4 | JPEG dimension check skipped when SOF header extraction fails; image accepted with WARNING. Files with valid magic bytes and size but unreadable dimensions pass through. | Low |
@@ -376,7 +376,7 @@ Review the following for correctness, completeness, and consistency:
 
 7. **Research (F-03):** Check UNVERIFIED markers in `gemini_api_feasibility.md`, `model_comparison.md`, `cost_and_limitations.md`. Verify source URLs are real and accessible.
 
-8. **SDK version (F-04):** Confirm `requirements.txt` pins `google-genai>=1.0,<2` (R6 uses `1.75.0`). Confirm no `TypeError` fallback in `gemini.py`.
+8. **SDK version (F-04):** Confirm `requirements.txt` pins `google-genai>=2.34.0,<3` (R6 used `1.75.0`, superseded 2026-12-15 by the SDK 2.x migration — installed 2.34.0). Confirm no `TypeError` fallback in `gemini.py`.
 
 9. **Corrupt image rejection (F-07):** Confirm `ImageValidationService.validate()` attempts a full image decode (Pillow or pure-Python truncation check), not just magic byte check. Confirm AC-21 and AC-22 tests pass.
 

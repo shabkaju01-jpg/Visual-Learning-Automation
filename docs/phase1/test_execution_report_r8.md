@@ -13,7 +13,7 @@
 |---|---|
 | Python | 3.11.9 (MSC v.1932 64 bit, AMD64) |
 | Pillow | 13.0.0 |
-| google-genai | 1.75.0 (requirements pin: `google-genai>=1.0,<2`) |
+| google-genai | 1.75.0 (R8 pin `google-genai>=2.34.0,<3`; superseded 2026-12-15 by the SDK 2.x migration — installed 2.34.0, pin `google-genai>=2.34.0,<3`; see `known_issues_sdk2.md` and `test_execution_report_sdk2.md`) |
 | pytest | 9.2.0 |
 | Builder | `local_builder.py` listening on 127.0.0.1:8765, started from the worktree checkout with `PUPPETEER_EXECUTABLE_PATH` pinned to system Chrome; `/health` before the run returned `{"status":"ok","service":"vlas-builder","output":"<worktree>\\output"}` |
 | Mermaid CLI | global `mmdc` resolved by `local_builder._resolve_mmdc()`; `PUPPETEER_EXECUTABLE_PATH` pinned to `C:\Program Files\Google\Chrome\Application\chrome.exe` for the in-process build suite — the Playwright-managed Chromium in this environment is missing `icudtl.dat` and cannot launch |

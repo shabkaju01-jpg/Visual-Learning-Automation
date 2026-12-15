@@ -1,10 +1,12 @@
 # VLAS Phase 1 — Python dependencies
 #
 # google-genai: Gemini Developer API SDK.
-# Tested with 1.75.0. Lower bound >=1.0 ensures api_key= constructor kwarg
-# and interactions.create API are supported. Upper bound <2 avoids picking
-# up a future breaking-change major version.
-google-genai>=1.0,<2
+# Tested with 2.34.0. Lower bound >=2.34.0 satisfies the server-side
+# requirement of google-genai >= 2.0.0 (the legacy Interactions API schema
+# used by 1.x is rejected live with HTTP 400). Upper bound <3 matches the
+# SDK README's own guidance: 3.x flips the default API version to v1 and
+# the default HTTP client to httpx2 (both breaking).
+google-genai>=2.34.0,<3
 
 # Pillow: used in image_generation/validation.py for full PNG/JPEG decode.
 # Optional at runtime — validation falls back to pure-Python structural

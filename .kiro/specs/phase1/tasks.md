@@ -64,17 +64,19 @@ Create the file. Define `ImageGenerationConfig` as a frozen dataclass. Implement
 The model allowlist contains exactly five values:
 ```python
 ALLOWED_MODELS = {
-    "gemini-nano-banana-3",
     "gemini-nano-banana-2.1",
     "gemini-3.1-flash-image",
     "gemini-3.1-flash-lite-image",
     "gemini-3-pro-image",
+    "nano-banana-pro-preview",
 }
+# All five ids are verified in the SDK 2.x Interactions Model enum (2026-12-15).
+# gemini-nano-banana-3 is excluded: absent from the 2.x enum.
 # gemini-2.5-flash-image excluded: legacy model, documented as deprecated in
 # feasibility research Section 1. Users should migrate to gemini-3.1-flash-lite-image.
 ```
 
-After individual field validation, apply the 8K/model cross-validation: if `image_size == "8K"` and `model != "gemini-nano-banana-3"`, log a WARNING and reset `image_size` to `"4K"`. Cache the result in a module-level variable so repeated calls return the same instance. Include `total_timeout_secs` field (env `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS`, default 300).
+After individual field validation, reject `image_size == "8K"` with a WARNING (`8K` is not a 2.x `image_size` value; valid sizes are `512`, `1K`, `2K`, `4K`) and reset it to `"1K"`. Cache the result in a module-level variable so repeated calls return the same instance. Include `total_timeout_secs` field (env `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS`, default 300).
 
 Imports: `os`, `dataclasses`, `logging`, `functools`.
 
@@ -122,7 +124,7 @@ Create the file. Implement `GeminiImageProvider` with:
 - Constructor:
   - **No `google.genai` import at module level.** The import must be inside `__init__` only. Any module-level import breaks the lazy protection.
   - Lazy `from google import genai` import; raises `GeminiDependencyError` on `ImportError`.
-  - Constructs client with `genai.Client(api_key=config.api_key)`. The `api_key` kwarg is confirmed to work in `google-genai>=3.9` (SDK README, verified 2025-07-15). **No `TypeError` fallback and no `os.environ` mutation.** (Finding F-04 and F-08.)
+  - Constructs client with `genai.Client(api_key=config.api_key)`. The `api_key` kwarg is confirmed to work in `google-genai>=2.0` (SDK README/source at `v2.34.0`, verified 2026-12-15). **No `TypeError` fallback and no `os.environ` mutation.** (Finding F-04 and F-08.)
   - Sanitises any SDK exception message with `_redact_key(str(exc), config.api_key)` before wrapping in `GeminiDependencyError`. Never includes the raw API key in any exception message. (Finding F-08.)
   - If client construction fails, wraps exception in `GeminiDependencyError` with a sanitised message.
 
@@ -346,8 +348,8 @@ Create `tests/phase1/test_config.py`. Test:
 - Invalid `model` / `image_size` / `aspect_ratio` values fall back to defaults.
 - API key read correctly; empty string treated as `None`.
 - `get_config()` returns the same instance on repeated calls.
-- Cross-validation: `GEMINI_IMAGE_SIZE=8K` + `GEMINI_IMAGE_MODEL=gemini-3.1-flash-lite-image` → `image_size` reset to `"4K"` with a warning.
-- `GEMINI_IMAGE_SIZE=8K` + `GEMINI_IMAGE_MODEL=gemini-nano-banana-3` → `image_size` stays `"8K"` (valid combo).
+- `GEMINI_IMAGE_SIZE=8K` (invalid 2.x value) → `image_size` reset to `"1K"` with a warning.
+- `GEMINI_IMAGE_MODEL=gemini-nano-banana-3` (absent from the 2.x model enum) → rejected with WARNING, default model used.
 - `GEMINI_IMAGE_MODEL=gemini-2.5-flash-image` → rejected with WARNING, default model used (verify the legacy model is excluded).
 - `constants.MSG_NO_API_KEY` and `constants.MSG_BILLING_REQUIRED` are non-empty strings (smoke test that the constants file exists and is importable without `google-genai` installed).
 
@@ -515,15 +517,17 @@ Add `google-genai` to `requirements.txt` (or create it if absent) as an optional
 
 ```
 # Optional: required for Gemini image generation (image_provider=gemini)
-# Version 3.9.0 is the latest stable as of 2025-07-15 (source: pypi.org/pypi/google-genai/json)
-google-genai>=1.0,<2
+# 2.34.0 is the newest stable release in the 2.x line as of 2026-12-15
+# (source: pypi.org/pypi/google-genai/json); the legacy 1.x Interactions
+# schema is rejected live with HTTP 400.
+google-genai>=2.34.0,<3
 ```
 
 It must NOT be listed as a hard dependency that breaks the install when absent; the package is imported lazily. The `google-cloud-core` and `google-api-core` packages must NOT be added — exception mapping in `gemini.py` uses status codes and message strings, not `google.api_core` class instances.
 
 **Install command for development:**
 ```bash
-pip install "google-genai>=1.0,<2"
+pip install "google-genai>=2.34.0,<3"
 ```
 
 ---
@@ -559,7 +563,7 @@ Deliverable: passing test output with zero skips (evidence in PR description)
 
 | Finding | Action taken in this document |
 |---|---|
-| **F-04 (HIGH)** — SDK version constraint | Dependency section updated: `google-genai>=1.0,<2` with rationale, install command. Step 7 updated: `TypeError` fallback and `os.environ` mutation removed; direct `genai.Client(api_key=...)` with sanitised error wrapping. |
+| **F-04 (HIGH)** — SDK version constraint | Dependency section updated: `google-genai>=2.34.0,<3` with rationale, install command. Step 7 updated: `TypeError` fallback and `os.environ` mutation removed; direct `genai.Client(api_key=...)` with sanitised error wrapping. |
 | **F-06 (MEDIUM)** — Integration testing plan | Step 25 added: run integration tests with live builder on port 8765 before creating PR; zero skips required. |
 | **F-07 (MEDIUM)** — Image validation | Step 8 updated: Pillow-based full decode (`verify()`) when available; pure-Python truncation detection (IEND/EOI checks) when not; rejects corrupt-but-valid-header images. |
 | **F-08 (MEDIUM)** — Environment safety | Step 7 updated: `_redact_key()` sanitisation before any exception wrapping; API key never in exception messages or logs. |

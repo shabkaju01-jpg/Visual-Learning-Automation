@@ -234,7 +234,7 @@ Normal operation: generate images, store to disk, embed in HTML.
 |---|---|---|
 | Free tier image generation | Not available | Re-checked 2026-12-15 (five Nano Banana model pricing sections + NB3 rate-limits row) |
 | Minimum paid tier to unlock | Tier 1 (billing set up + ≥ $5 Prepay, or linked active billing account) | Re-checked 2026-12-15 |
-| Default model for VLAS | `gemini-nano-banana-3` | Re-checked 2026-12-15 (model selection section) |
+| Default model for VLAS | `gemini-nano-banana-2.1` (verified 2.x model enum; `gemini-nano-banana-3` absent from it) | Re-checked 2026-12-15 |
 | Rate limit Tier 1 RPM (NB3) | 100 requests/minute | Re-checked 2026-12-15 |
 | Rate limit Tier 1 RPD (NB3) | 1,000 requests/day | Re-checked 2026-12-15 |
 | Spend cap Tier 1 (10-min window) | $10 | Re-checked 2026-12-15 |
@@ -248,7 +248,7 @@ Normal operation: generate images, store to disk, embed in HTML.
 | Flash Lite Image cost per 1K image | $0.0336 | Re-checked 2026-12-15 |
 | Legacy `gemini-2.5-flash-image` pricing | Not reproduced | Stale — re-verification required (deprecated; shutdown 2027-03-15 re-checked) |
 | Rate limits for non-NB3 image models | Not reproduced | Stale — re-verification required |
-| SDK latest stable version | `google-genai` 3.9.0 on PyPI (uploaded 2026-12-10); VLAS pins `>=1.0,<2` and runs 1.75.0 | Re-checked 2026-12-15 (PyPI JSON + installed package) |
+| SDK latest stable version | `google-genai` 3.9.0 overall on PyPI (2026-12-10); newest stable 2.x release 2.34.0; VLAS pins `>=2.34.0,<3` and runs 2.34.0 | Re-checked 2026-12-15 (PyPI JSON + installed package) |
 | API endpoint | `POST https://generativelanguage.googleapis.com/v1beta/interactions` | Re-checked 2026-12-15 (REST examples) |
-| Authentication | `x-goog-api-key` header or `api_key` kwarg to `genai.Client()` | Re-checked 2026-12-15 (docs REST examples + SDK README + installed 1.75.0) |
+| Authentication | `x-goog-api-key` header or `api_key` kwarg to `genai.Client()` | Re-checked 2026-12-15 (docs REST examples + SDK README + installed 2.34.0) |
 | Live API behaviour | Not exercised | PENDING (KI-R8-1) — production readiness not claimed |

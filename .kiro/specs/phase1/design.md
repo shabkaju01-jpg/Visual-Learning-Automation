@@ -96,7 +96,7 @@ Reads environment variables at startup into a frozen dataclass `ImageGenerationC
 @dataclass(frozen=True)
 class ImageGenerationConfig:
     api_key: str | None           # GEMINI_API_KEY; None if not set or empty
-    model: str                    # GEMINI_IMAGE_MODEL; default "gemini-nano-banana-3" (confirmed: aistudio.google.com/docs/image-generation)
+    model: str                    # GEMINI_IMAGE_MODEL; default "gemini-nano-banana-2.1" (verified in the 2.x Interactions Model enum, 2026-12-15)
     image_size: str               # GEMINI_IMAGE_SIZE; default "1K"
     aspect_ratio: str             # GEMINI_IMAGE_ASPECT_RATIO; default "4:3"
     max_retries: int              # GEMINI_IMAGE_MAX_RETRIES; default 3
@@ -106,13 +106,13 @@ class ImageGenerationConfig:
 
 **Validation in `config.py`:**
 
-- `model` must be in `{"gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image"}`.
+- `model` must be in `{"gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image", "nano-banana-pro-preview"}` — all five verified in the SDK 2.x Interactions `Model` enum; `gemini-nano-banana-3` is absent from that enum.
   - Note: `gemini-2.5-flash-image` is intentionally excluded. The feasibility research (Section 1) documents it as a legacy model with a recommended migration path to `gemini-3.1-flash-lite-image`. It is not disabled at the API level but is omitted from VLAS to steer users toward current models.
   - An unrecognised value is logged at WARNING and replaced with the default.
-- `image_size` must be in `{"1K", "2K", "4K", "8K"}`. Invalid value → WARNING, reset to `"1K"`.
+- `image_size` must be in `{"512", "1K", "2K", "4K"}` (2.x Interactions `image_size` enum; there is no `"8K"` value). Invalid value → WARNING, reset to `"1K"`.
 - `aspect_ratio` must be in `{"1:1", "4:3", "16:9", "3:2", "2:3", "3:4", "4:5", "5:4", "9:16", "21:9"}`. Invalid value → WARNING, reset to `"4:3"`.
 - `max_retries` and `request_timeout_secs` and `total_timeout_secs` are parsed as `int`; non-integer values fall back to defaults silently.
-- **Cross-validation:** After individual field validation, if `image_size == "8K"` and `model != "gemini-nano-banana-3"`, log a WARNING and reset `image_size` to `"4K"`. Exact log message: `f"GEMINI_IMAGE_SIZE=8K is only supported by gemini-nano-banana-3; resetting image_size to '4K' (current model: {model})"`.
+- **8K handling (SDK 2.x):** `"8K"` is not a valid 2.x `image_size`, so `GEMINI_IMAGE_SIZE=8K` fails the size allowlist, logs a WARNING, and resets to `"1K"`. The Revision 8 NB3-only 8K cross-validation was removed together with the `gemini-nano-banana-3` model.
 
 The API key is never logged, printed, or included in any exception message. Any log line that might reference it uses `"[REDACTED]"`.
 
@@ -387,7 +387,7 @@ Responsible for writing `image_generation_metadata.json` to the build output fol
   {
     "timestamp": "<ISO-8601 UTC>",
     "mode": "gemini | manual | skipped | partial | failed",
-    "model": "gemini-nano-banana-3 | null",
+    "model": "gemini-nano-banana-2.1 | null",
     "images": [
       {
         "index": 1,
@@ -779,7 +779,7 @@ The `image_generation` key is added to the manifest dict inside `build()` **afte
   "rendering_mode": "full",
   "image_generation": {
     "mode": "gemini",
-    "model": "gemini-nano-banana-3",
+    "model": "gemini-nano-banana-2.1",
     "images": [
       { "index": 1, "prompt": "...", "filename": "illustration_1.jpg",
         "status": "ok", "reason": null, "size_bytes": 45231 }
@@ -852,7 +852,7 @@ Under the parenthesised billing guard, status 200 is not in `(401, 403, 429)`, s
 | Operation | Failure condition | Recoverable? | Caller receives | Logged at |
 |---|---|---|---|---|
 | `get_config()` | Invalid env var values | Yes (uses default) | Config with defaults | WARNING |
-| `get_config()` | `8K` size + non-NB3 model | Yes (resets size to 4K) | Config with corrected values | WARNING |
+| `get_config()` | `8K` size (invalid in the 2.x enum) | Yes (resets size to 1K) | Config with corrected values | WARNING |
 | `GeminiImageProvider.__init__` | `google-genai` not installed | Yes (service catches) | `GeminiDependencyError` | ERROR |
 | `GeminiImageProvider.__init__` | SDK Client constructor fails | Yes (service catches) | `GeminiDependencyError` | ERROR |
 | `GeminiImageProvider.generate` | No image in response | Per-image failure | `GeminiAPIError` | WARNING |
@@ -880,8 +880,8 @@ Under the parenthesised billing guard, status 200 is not in `(401, 403, 429)`, s
 | Each `manual_images[i]` image bytes | bytes | — | Magic bytes, ≥4096 bytes, ≥128×128 px | `ImageValidationService` inside `service.run()` | Per-image `status: "failed"`, `reason: "invalid_image"` in manifest — not a 400 response |
 | `GEMINI_API_KEY` env | string | No | Non-empty when set | `config.py` | Treated as absent if empty string |
 | `GEMINI_IMAGE_MODEL` env | string | No | Allowlist of 5 model IDs (excluding legacy `gemini-2.5-flash-image`) | `config.py` | WARNING, default used |
-| `GEMINI_IMAGE_SIZE` env | string | No | `{"1K","2K","4K","8K"}` | `config.py` | WARNING, default used |
-| `GEMINI_IMAGE_SIZE` + `GEMINI_IMAGE_MODEL` | cross-field | — | `8K` only valid for `gemini-nano-banana-3` | `config.py` cross-validation | WARNING, size reset to `"4K"` |
+| `GEMINI_IMAGE_SIZE` env | string | No | `{"512","1K","2K","4K"}` | `config.py` | WARNING, default used |
+| `GEMINI_IMAGE_SIZE` + `GEMINI_IMAGE_MODEL` | cross-field | — | no cross-field rule in 2.x (`8K` is rejected by the size allowlist on its own) | `config.py` | WARNING, default size used |
 | `GEMINI_IMAGE_ASPECT_RATIO` env | string | No | Allowlist of 10 ratios | `config.py` | WARNING, default used |
 
 ---
@@ -890,7 +890,7 @@ Under the parenthesised billing guard, status 200 is not in `(401, 403, 429)`, s
 
 **Unit-testable in isolation (no HTTP, no disk):**
 - `ImageValidationService.validate` — parametrised with crafted byte strings.
-- `config.get_config()` — parametrised via `os.environ` patching; also tests 8K cross-validation.
+- `config.get_config()` — parametrised via `os.environ` patching; also tests the 8K invalid-size reset.
 - `ManualImageProvider` — constructed with a list of test-encoded bytes.
 - `NullImageProvider` — trivial; confirms it raises `ImageGenerationError`.
 - `ImageMetadataRepository.record` — constructed with a `tmp_path` fixture; tests atomic write and OSError handling.
@@ -941,9 +941,9 @@ This revision corrects the API architecture selection as required by the Revisio
 
 | Item | Finding | Resolution |
 |---|---|---|
-| **Model default** | `config.py` defaults to `gemini-nano-banana-3` | **Confirmed correct.** Official docs list `gemini-nano-banana-3` as the latest Nano Banana model. No change needed. Source: `aistudio.google.com/docs/image-generation` — Model selection section. |
+| **Model default** | `config.py` defaults to `gemini-nano-banana-3` | **Updated 2026-12-15.** `gemini-nano-banana-3` is absent from the SDK 2.x Interactions `Model` enum; the default is now the verified enum id `gemini-nano-banana-2.1`. |
 | **SDK constructor** | Design.md pseudocode for `genai.Client()` lacked `_redact_key` sanitisation in exception path | **Fixed.** Constructor pseudocode updated to include `_redact_key(str(exc), config.api_key)` before wrapping in `GeminiDependencyError`. Source URL added. |
 | **SDK call** | `response_format` usage confirmed | **Confirmed.** `response_format={"type":"image","mime_type":"image/jpeg","aspect_ratio":...,"image_size":...}` is used in the official multi-turn editing Python example. Source URL added to the generate() pseudocode. |
-| **SDK version constraint** | `google-genai>=1.0,<2` | **Confirmed.** 3.9.0 is the latest stable release on PyPI. No change needed. |
+| **SDK version constraint** | `google-genai>=2.34.0,<3` | **Updated 2026-12-15.** The legacy 1.x Interactions schema is rejected live with HTTP 400; VLAS migrated to the 2.x SDK. `2.34.0` is the newest stable release in the 2.x line; `<3` follows the SDK README pinning guidance. |
 | **Option B (Vertex AI / Imagen 3)** | Could not be used for image generation | **Disqualified.** Official docs: "Imagen models are shut down. Use Nano Banana models for all image generation tasks." Source: `aistudio.google.com/docs/image-generation` — callout box. |
-| **API surface consistency** | All three elements (auth/endpoint/model) must use the same surface | **Verified.** Option A is internally consistent: `genai.Client(api_key=...)` authenticates to `generativelanguage.googleapis.com/v1beta/interactions` using model `gemini-nano-banana-3`. All three elements belong to the Gemini Developer API surface. |
+| **API surface consistency** | All three elements (auth/endpoint/model) must use the same surface | **Verified.** Option A is internally consistent: `genai.Client(api_key=...)` authenticates to `generativelanguage.googleapis.com/v1beta/interactions` using model `gemini-nano-banana-2.1`. All three elements belong to the Gemini Developer API surface. |

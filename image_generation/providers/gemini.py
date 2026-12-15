@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import threading
 
 from ..config import ImageGenerationConfig
 from ..exceptions import (
@@ -50,6 +51,7 @@ class GeminiImageProvider:
         dependency_error = None
         try:
             from google import genai  # noqa: PLC0415 — intentionally deferred
+            from google.genai import types  # noqa: PLC0415 — deferred with genai
         except ImportError:
             dependency_error = GeminiDependencyError(
                 "google-genai package not installed — run: pip install google-genai"
@@ -57,12 +59,27 @@ class GeminiImageProvider:
         if dependency_error is not None:
             raise dependency_error
 
+        # SDK 2.x honours server Retry-After headers: a live 429 carried
+        # Retry-After: 9847, which made interactions.create() sleep for hours
+        # inside generate() and bypass the service retry loop and its total
+        # deadline. retry attempts=0 disables every SDK-side retry (the GAOS
+        # layer maps attempts to its retry count), so ImageGenerationService
+        # owns every retry and its backoff stays bounded. The HttpOptions
+        # timeout is in milliseconds and bounds each HTTP hop; the per-call
+        # numeric timeout passed to interactions.create() remains the
+        # whole-call continuation budget.
         try:
-            self._client = genai.Client(api_key=config.api_key)
+            self._client = genai.Client(
+                api_key=config.api_key,
+                http_options=types.HttpOptions(
+                    timeout=max(1, int(config.request_timeout_secs) * 1000),
+                    retry_options=types.HttpRetryOptions(attempts=0),
+                ),
+            )
         except TypeError:
             dependency_error = GeminiDependencyError(
                 "google-genai SDK does not support api_key= constructor argument. "
-                "Install google-genai>=1.0,<2"
+                "Install google-genai>=2.0,<3"
             )
         if dependency_error is not None:
             raise dependency_error
@@ -71,6 +88,20 @@ class GeminiImageProvider:
         self._model = config.model
         self._image_size = config.image_size
         self._aspect_ratio = config.aspect_ratio
+
+    def _create_interaction(self, prompt: str, timeout: float):
+        """Run the SDK create call on a daemon thread (bounded by generate())."""
+        return self._client.interactions.create(
+            model=self._model,
+            input=prompt,
+            response_format={
+                "type": "image",
+                "mime_type": "image/jpeg",
+                "aspect_ratio": self._aspect_ratio,
+                "image_size": self._image_size,
+            },
+            timeout=timeout,
+        )
 
     def generate(self, prompt: str, index: int, timeout: float = 90.0) -> bytes:
         """Generate image bytes for the given prompt.
@@ -88,17 +119,31 @@ class GeminiImageProvider:
         """
         mapped_error = None
         try:
-            interaction = self._client.interactions.create(
-                model=self._model,
-                input=prompt,
-                response_format={
-                    "type": "image",
-                    "mime_type": "image/jpeg",
-                    "aspect_ratio": self._aspect_ratio,
-                    "image_size": self._image_size,
-                },
-                timeout=timeout,
-            )
+            # The 2.x SDK can sit inside its own Retry-After handling for
+            # hours (a live 429 carried Retry-After: 9847) even with SDK-side
+            # retries disabled, which would bypass the service retry loop and
+            # its total deadline. The daemon thread plus join(timeout) bounds
+            # generate() to the caller's per-request timeout; an overrun maps
+            # to GeminiTimeoutError exactly like an SDK timeout.
+            outcome: dict = {}
+
+            def _call() -> None:
+                try:
+                    outcome["interaction"] = self._create_interaction(prompt, timeout)
+                except BaseException as exc:  # surfaced below, never swallowed
+                    outcome["exc"] = exc
+
+            worker = threading.Thread(target=_call, daemon=True)
+            worker.start()
+            worker.join(timeout)
+            if worker.is_alive():
+                raise TimeoutError(
+                    "google-genai interactions.create exceeded the per-request "
+                    f"timeout of {timeout}s without returning"
+                )
+            if "exc" in outcome:
+                raise outcome["exc"]
+            interaction = outcome["interaction"]
         except Exception as exc:
             mapped_error = self._map_exception(exc, self._config.api_key)
         if mapped_error is not None:

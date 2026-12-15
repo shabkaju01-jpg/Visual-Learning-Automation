@@ -33,7 +33,7 @@ class ImageMetadataRepository:
         mode : str
             One of "gemini", "manual", "skipped", "partial", "failed".
         model : str | None
-            Model identifier (e.g. "gemini-nano-banana-3"), or None for non-Gemini modes.
+            Model identifier (e.g. "gemini-nano-banana-2.1"), or None for non-Gemini modes.
         results : list[dict]
             Per-image result dicts as assembled by ImageGenerationService.
 

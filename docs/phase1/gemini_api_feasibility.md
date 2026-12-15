@@ -35,21 +35,26 @@
 | Layered SVG output shares the standard text/image output token rates rather than a separate pricing tier | `https://aistudio.google.com/docs/pricing` — Nano Banana 3 pricing footnote |
 | The supported-regions page lists the available countries/territories; China, Russia, Iran, North Korea, and Cuba are absent from that list | `https://aistudio.google.com/docs/available-regions` — "Available regions" list (fetched in full this session) |
 
-### (b) VERIFIED-SDK — confirmed 2026-12-15 against the installed `google-genai` 1.75.0 surface and the SDK's published package metadata
+### (b) VERIFIED-SDK — confirmed 2026-12-15 against the installed `google-genai` 2.34.0 surface, the SDK's published package metadata, and the SDK source at tag `v2.34.0`
 
 | Claim | How confirmed |
 |---|---|
-| Package `google-genai`, import `from google import genai` | Installed package 1.75.0 (`importlib.metadata.version("google-genai")` → 1.75.0) |
-| `genai.Client(api_key=...)` constructor kwarg is supported without `os.environ` mutation | Constructed `genai.Client(api_key="x")` successfully in the installed 1.75.0 |
-| `client.interactions` exists in 1.75.0 (surfaced with an "Interactions usage is experimental" `UserWarning`) | `hasattr(client, "interactions")` → True on 1.75.0 |
-| `client.models` and `client.aio` namespaces exist in 1.75.0 | `hasattr` checks on the constructed client |
-| VLAS pin `google-genai>=1.0,<2` installs 1.75.0 | `requirements.txt` pin and installed version |
+| Package `google-genai`, import `from google import genai` | Installed package 2.34.0 (`importlib.metadata.version("google-genai")` → 2.34.0) |
+| `genai.Client(api_key=...)` constructor kwarg is supported without `os.environ` mutation | Constructed `genai.Client(api_key="x")` successfully in the installed 2.34.0 (`google/genai/client.py` at tag `v2.34.0`) |
+| `client.interactions.create()` is the standard 2.x interface (`client.models.generate_content()` is labelled legacy) | SDK README at `v2.34.0`: "Use the Interactions API for new code"; `google/genai/interactions.py` exports `create` and `get` |
+| `client.models` and `client.aio` namespaces exist in 2.34.0 | `hasattr` checks on the constructed client |
+| VLAS pin `google-genai>=2.34.0,<3` installs 2.34.0 | `requirements.txt` pin and installed version |
 | SDK README documents `genai.Client(api_key='GEMINI_API_KEY')` and `client.interactions.create(...)`; `genai.Client()` reads `GEMINI_API_KEY` | `https://pypi.org/project/google-genai/` — "Create a client" and "Quickstart (Interactions API)" (re-checked 2026-12-15) |
-| Latest stable `google-genai` release on PyPI is 3.9.0 (sdist uploaded 2026-12-10); VLAS deliberately pins `<2` | `https://pypi.org/pypi/google-genai/json` — releases list (re-checked 2026-12-15) |
+| Latest stable `google-genai` release on PyPI is 3.9.0 (2026-12-10); newest stable 2.x release is 2.34.0; VLAS pins `>=2.34.0,<3` per the SDK README's "pin below 3.0.0" guidance | `https://pypi.org/pypi/google-genai/json` — releases list (re-checked 2026-12-15) |
 
-### (c) VERIFIED-LIVE-API — claims confirmed by a successful live API call
+### (c) VERIFIED-LIVE-API — claims confirmed against the live service (attempted 2026-12-15, SDK 2.34.0)
+| Claim | How confirmed |
+|---|---|
+| The SDK 2.x Interactions request shape is accepted by the live service — the Revision 8 blocker (`The legacy Interactions API schema is no longer supported. Please upgrade your google-genai Python SDK to version >= 2.0.0`) no longer occurs | Live `POST https://generativelanguage.googleapis.com/v1beta/interactions` with the 2.x payload (model `gemini-nano-banana-2.1`, `input`, image `response_format` entry) was processed and answered with an application-level quota error, not a schema rejection |
+| Auth with the configured `GEMINI_API_KEY` succeeds at the live service | The same live POST was authenticated and routed to the model quota check; the body is a quota error, not `UNAUTHENTICATED`/`PERMISSION_DENIED` |
+| Image generation is blocked on the current account because the key's project is on the Free Tier, where this model's quota is zero | Live response (verbatim, 2026-12-15): HTTP 429, `Retry-After: 8972`, body `{"error":{"message":"Rate limit exceeded for model gemini-nano-banana-2.1 (limit: 0 requests per day on Free Tier). Please upgrade your tier at https://aistudio.google.com/rate-limit.","code":"too_many_requests"}}` |
 
-**None.** The live smoke test (`tests/phase1/smoke_test_gemini_live.py`) has not been run with a valid `GEMINI_API_KEY`, so no claim in this document is live-verified. Live verification is tracked as KI-R8-1 and remains PENDING; production readiness is not claimed.
+No image bytes were received, so no end-to-end image-output claim is live-verified. Live generation stays PENDING-with-error (KI-R8-1) until the account is billing-enabled; production readiness is not claimed.
 
 ### (d) UNVERIFIED — not confirmed in this session; retained from prior research
 
@@ -83,9 +88,9 @@
 Option B is additionally disqualified because the official documentation explicitly states: *"Imagen models are shut down. Use Nano Banana models for all image generation tasks."* Using Vertex AI for image generation would require Nano Banana models there anyway (not Imagen), which adds Vertex AI auth complexity for no model benefit.
 
 **Consistency check (Option A):**
-- Auth: `genai.Client(api_key=config.api_key)` — API key kwarg, confirmed in SDK README and installed 1.75.0 surface ✓ (re-checked 2026-12-15)
+- Auth: `genai.Client(api_key=config.api_key)` — API key kwarg, confirmed in SDK README and installed 2.34.0 surface ✓ (re-checked 2026-12-15)
 - Endpoint: `generativelanguage.googleapis.com/v1beta/interactions` — shown in the docs' REST examples ✓ (re-checked 2026-12-15)
-- Model: `gemini-nano-banana-3` — confirmed in the model selection section ✓ (re-checked 2026-12-15)
+- Model: `gemini-nano-banana-2.1` — verified in the SDK 2.x Interactions `Model` enum; `gemini-nano-banana-3` is absent from that enum (2026-12-15)
 - SDK call: `client.interactions.create(model=..., input=..., response_format={...})` — confirmed in the docs' Python examples ✓ (re-checked 2026-12-15)
 
 ---
@@ -96,7 +101,7 @@ Google's native image generation capability is internally named **"Nano Banana"*
 
 | Display Name | Model ID (endpoint string) | Lifecycle status |
 |---|---|---|
-| Nano Banana 3 | `gemini-nano-banana-3` | Current — latest |
+| Nano Banana 3 | `gemini-nano-banana-3` | Docs-listed; NOT in the SDK 2.x model enum — not configurable in VLAS |
 | Nano Banana 2.1 | `gemini-nano-banana-2.1` | Current |
 | Nano Banana 2 | `gemini-3.1-flash-image` | Current (previous generation) |
 | Nano Banana 2 Lite | `gemini-3.1-flash-lite-image` | Current |
@@ -170,9 +175,9 @@ client = genai.Client(api_key='YOUR_API_KEY')   # explicit key
 
 > **Source (REST auth):** `https://aistudio.google.com/docs/image-generation` — REST examples show the `x-goog-api-key` header  
 > **Source (SDK auth):** `https://pypi.org/project/google-genai/` — SDK README "Create a client" section shows `genai.Client(api_key='GEMINI_API_KEY')`  
-> **Verified:** original research 2025-07-15; re-checked 2026-12-15 (README form re-fetched; constructor kwarg exercised against installed 1.75.0)
+> **Verified:** original research 2025-07-15; re-checked 2026-12-15 (README form re-fetched; constructor kwarg exercised against installed 2.34.0)
 
-**SDK client `api_key` kwarg:** Confirmed supported. The SDK README shows `genai.Client(api_key='GEMINI_API_KEY')`, and the installed 1.75.0 constructs a client from that kwarg. No `TypeError` fallback and no `os.environ` mutation is needed or permitted for `google-genai >= 1.0.0`.
+**SDK client `api_key` kwarg:** Confirmed supported. The SDK README shows `genai.Client(api_key='GEMINI_API_KEY')`, and the installed 2.34.0 constructs a client from that kwarg. No `TypeError` fallback and no `os.environ` mutation is needed or permitted for `google-genai >= 2.0.0`.
 
 **Which env var the SDK reads:** When no `api_key` kwarg is passed, the SDK README states that `genai.Client()` reads the API key from `GEMINI_API_KEY`.  
 > **Status:** Last verified: 2025-07-15 — stale; re-verification required (the `GOOGLE_API_KEY` precedence detail was not re-confirmed this session).
@@ -183,18 +188,18 @@ client = genai.Client(api_key='YOUR_API_KEY')   # explicit key
 
 **Package name:** `google-genai`  
 **Import path:** `from google import genai`  
-**Latest stable version on PyPI (re-checked 2026-12-15):** **3.9.0** (sdist uploaded 2026-12-10)  
-**Version used by VLAS:** **1.75.0**, installed under the pin `google-genai>=1.0,<2`
+**Latest stable version on PyPI (re-checked 2026-12-15):** **3.9.0** (2026-12-10); newest stable release in the 2.x line: **2.34.0**  
+**Version used by VLAS:** **2.34.0**, installed under the pin `google-genai>=2.34.0,<3`
 
 > **Source:** `https://pypi.org/pypi/google-genai/json` — releases list, latest non-yanked entry  
-> **Source:** installed package metadata (`importlib.metadata.version("google-genai")` → 1.75.0)  
+> **Source:** installed package metadata (`importlib.metadata.version("google-genai")` → 2.34.0)  
 > **Verified:** original research 2025-07-15; re-checked 2026-12-15
 
-**Version constraint for VLAS:** `google-genai>=1.0,<2`
+**Version constraint for VLAS:** `google-genai>=2.34.0,<3`
 
 **Install:**
 ```bash
-pip install "google-genai>=1.0,<2"
+pip install "google-genai>=2.34.0,<3"
 ```
 
 **Note:** `google-genai` is distinct from the older `google-generativeai` package. Do not use the older package — it uses a different API (the deprecated `generateContent`-based flow without the Interactions API).
@@ -203,7 +208,7 @@ pip install "google-genai>=1.0,<2"
 
 ## 5. SDK Request Interface for Image Generation
 
-The Interactions API is the interface used by the current official Python examples and by the installed SDK surface (`client.interactions`, flagged experimental in 1.75.0).
+The Interactions API is the standard interface for new code in SDK 2.x (`client.interactions.create()`; `client.models.generate_content()` is labelled legacy) and is the surface used by the installed 2.34.0.
 
 ### Confirmed Python call (Interactions API — primary path for VLAS)
 
@@ -214,7 +219,7 @@ import base64
 client = genai.Client(api_key='YOUR_API_KEY')
 
 interaction = client.interactions.create(
-    model="gemini-nano-banana-3",
+    model="gemini-nano-banana-2.1",
     input="Create an educational illustration of photosynthesis for a 4th-grade class",
     response_format={
         "type": "image",
@@ -239,7 +244,7 @@ The `response_format` dict is passed at the top level of `client.interactions.cr
 - `"type"`: `"image"` for image output
 - `"mime_type"`: `"image/jpeg"` or `"image/png"` (optional — PNG is the default when unset for transparent output)
 - `"aspect_ratio"`: string such as `"4:3"`, `"16:9"`, `"1:1"`
-- `"image_size"`: `"1K"`, `"2K"`, `"4K"` (plus `"8K"` on `gemini-nano-banana-3`; `0.5K` on `gemini-3.1-flash-image`)
+- `"image_size"`: `"512"`, `"1K"`, `"2K"`, `"4K"` — exactly the 2.x `ImageResponseFormatParam.image_size` enum; `"8K"` is not a 2.x value
 - `"background"`: `"transparent"` / `"opaque"` / `"auto"` (Nano Banana 3 only, `v1beta`)
 
 > **Source:** `https://aistudio.google.com/docs/image-generation` — editing and native-alpha-transparency examples, "Features of Nano Banana"  
@@ -260,7 +265,7 @@ interaction.output_image.data   # base64-encoded string of the generated image
 
 ```json
 {
-  "model": "gemini-nano-banana-3",
+  "model": "gemini-nano-banana-2.1",
   "input": [
     {
       "type": "text",
@@ -324,11 +329,11 @@ Standard aspect ratios are documented with per-ratio pixel dimension tables; the
 
 | `image_size` | Availability |
 |---|---|
-| `0.5K` / 512px | `gemini-3.1-flash-image` only (not on Nano Banana 3 or 2.1) |
+| `512` | Valid 2.x `image_size` value |
 | `1K` | All Nano Banana models |
 | `2K` | All Nano Banana models |
 | `4K` | All Nano Banana models |
-| `8K` | `gemini-nano-banana-3` only |
+| `8K` | Not a valid 2.x `image_size` value (SDK enum: `512`, `1K`, `2K`, `4K`) |
 
 > **Source:** `https://aistudio.google.com/docs/image-generation` — "Features of Nano Banana" resolution bullets and aspect-ratio sections  
 > **Verified:** original research 2025-07-15; re-checked 2026-12-15  
@@ -429,7 +434,7 @@ The SDK handles:
 - Serialisation and error mapping
 - Automatic routing to the correct API endpoint
 
-**SDK version to use:** `google-genai>=1.0,<2` (VLAS runs 1.75.0)
+**SDK version to use:** `google-genai>=2.34.0,<3` (VLAS runs 2.34.0)
 
 **Canonical VLAS constructor and call:**
 
@@ -441,7 +446,7 @@ import base64
 client = genai.Client(api_key=config.api_key)
 
 interaction = client.interactions.create(
-    model="gemini-nano-banana-3",
+    model="gemini-nano-banana-2.1",
     input="Create an educational illustration of photosynthesis for a 4th-grade class",
     response_format={
         "type": "image",
@@ -456,8 +461,8 @@ image_bytes = base64.b64decode(interaction.output_image.data)
 
 > **Source (client constructor):** `https://pypi.org/project/google-genai/` — "Create a client" section (re-checked 2026-12-15)  
 > **Source (interactions.create):** `https://aistudio.google.com/docs/image-generation` — Python examples (re-checked 2026-12-15)  
-> **SDK surface:** installed 1.75.0 — `genai.Client(api_key=...)` constructs successfully; `client.interactions` exists (experimental warning)  
-> **Live behaviour:** UNVERIFIED — pending the live smoke test
+> **SDK surface:** installed 2.34.0 — `genai.Client(api_key=...)` constructs successfully; `client.interactions.create()` is the standard 2.x call  
+> **Live behaviour:** attempted live 2026-12-15 — request shape accepted; blocked by Free Tier quota (HTTP 429). See taxonomy section (c)
 
 ---
 
@@ -486,23 +491,23 @@ From the Google Generative AI [Prohibited Use Policy](https://policies.google.co
 | Complete per-ratio pixel dimension tables at each `image_size` tier | Last verified: 2025-07-15 — stale; re-verification required (partial 1K rows seen) | `https://aistudio.google.com/docs/image-generation` |
 | Env-var precedence between `GEMINI_API_KEY` and `GOOGLE_API_KEY` | Last verified: 2025-07-15 — stale; re-verification required | SDK README / SDK source |
 | Prohibited Use Policy scope details | Last verified: 2025-07-15 — stale; re-verification required | `https://policies.google.com/terms/generative-ai/use-policy` |
-| All API-shape claims against the live service | UNVERIFIED — live smoke test not run | run `tests/phase1/smoke_test_gemini_live.py` with `GEMINI_API_KEY` |
+| All API-shape claims against the live service | PARTIALLY VERIFIED 2026-12-15 — the 2.x request shape was accepted live; image output still pending on Free Tier quota | run the smoke test on a billing-enabled account |
 
 ---
 
 ## Live Verification Status
 
-**Revision 8**
+**Revision 8 — updated 2026-12-15 (google-genai SDK 2.x migration)**
 
 | Field | Value |
 |---|---|
-| Default model | `gemini-nano-banana-3` (from Wave 1 research; model ID re-checked 2026-12-15) |
+| Default model | `gemini-nano-banana-2.1` (verified in the 2.x Interactions `Model` enum, 2026-12-15) |
 | API surface | Gemini Developer API (`api_key` auth) |
-| SDK | `google-genai>=1.0,<2` — installed 1.75.0 |
-| Live verification | PENDING — requires `GEMINI_API_KEY` with billing-enabled image access (KI-R8-1) |
+| SDK | `google-genai>=2.34.0,<3` — installed 2.34.0 |
+| Live verification | ATTEMPTED 2026-12-15 (SDK 2.34.0) — request shape accepted; image generation blocked by the account's Free Tier quota (HTTP 429, `limit: 0 requests per day on Free Tier`). Remains PENDING-with-error (KI-R8-1) until billing is enabled |
 | Production readiness | NOT claimed while live verification is pending |
 
-The model identifier `gemini-nano-banana-3` has not been verified with a live API call. Treat all live-behaviour claims as UNVERIFIED until a live smoke test passes.
+The default model `gemini-nano-banana-2.1` reached the live service on 2026-12-15 and the 2.x request shape was accepted; the account's Free Tier quota (0 requests/day for the model) blocked image generation. Treat end-to-end image-output claims as UNVERIFIED until a live smoke test passes on a billing-enabled account.
 
 ### Verification procedure
 

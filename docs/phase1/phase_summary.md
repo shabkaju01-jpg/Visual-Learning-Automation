@@ -72,7 +72,7 @@ The short-circuit on `None`/`"none"` means zero new code runs for callers that d
 
 ## 3. Gemini Integration
 
-`GeminiImageProvider` wraps the `google-genai` SDK. It calls `client.interactions.create()` once per illustration prompt. Each call uses the configured model (default `gemini-nano-banana-3`), image size (default `1K` / 1024×1024), and aspect ratio (default `4:3`).
+`GeminiImageProvider` wraps the `google-genai` SDK. It calls `client.interactions.create()` once per illustration prompt. Each call uses the configured model (default `gemini-nano-banana-2.1`), image size (default `1K` / 1024×1024), and aspect ratio (default `4:3`).
 
 The retry and total-budget logic lives in `ImageGenerationService._call_with_retry()` and the per-image loop in `service.run()`. The provider itself makes exactly one attempt per `generate()` call.
 
@@ -132,7 +132,9 @@ Error mapping in `GeminiImageProvider.generate()` is performed by inspecting `st
 
 The five-model allowlist in `config.py` covers all currently stable Gemini image generation models documented in the feasibility research as of 2025-07:
 
-- `gemini-nano-banana-3` — default; latest stable model, highest quality, only model supporting 8K resolution
+- `gemini-nano-banana-2.1` — default; verified 2.x Interactions model enum id
+- `gemini-nano-banana-3` — docs-listed but absent from the SDK 2.x model enum; not configurable
+- `nano-banana-pro-preview` — verified 2.x Interactions model enum id
 - `gemini-nano-banana-2.1` — good quality/speed balance
 - `gemini-3.1-flash-image` — previous-generation workhorse
 - `gemini-3.1-flash-lite-image` — fastest and cheapest; migration target from the legacy model
@@ -148,7 +150,7 @@ The five-model allowlist in `config.py` covers all currently stable Gemini image
 |---|---|
 | KI-1 | `os.environ` is permanently mutated when the `google-genai` SDK does not accept `api_key` as a constructor keyword argument. The `TypeError` fallback sets `GEMINI_API_KEY` in the process environment. Test cases that require the key to be absent must run before any `GeminiImageProvider` construction, or use `unittest.mock.patch.dict(os.environ, clear=True)`. |
 | KI-2 | The total generation budget (`GEMINI_IMAGE_TOTAL_TIMEOUT_SECS`, default 300 s) can be exhausted by a single slow or timing-out image request. With default settings, one image that times out on every retry attempt consumes 90+1+90+2+90+4+90 = 367 s, exceeding the 300 s budget. All remaining images are marked `failed` with reason `generation_budget_exceeded`. Operators should set `GEMINI_IMAGE_TOTAL_TIMEOUT_SECS` ≥ `request_timeout_secs × (max_retries + 1)` = 360 s or higher. |
-| KI-3 | `gemini-2.5-flash-image` is excluded from the model allowlist. It is a legacy model; the feasibility research recommends migration to `gemini-3.1-flash-lite-image`. Supplying it via `GEMINI_IMAGE_MODEL` will trigger a WARNING and fall back to `gemini-nano-banana-3`. |
+| KI-3 | `gemini-2.5-flash-image` is excluded from the model allowlist. It is a legacy model; the feasibility research recommends migration to `gemini-3.1-flash-lite-image`. Supplying it via `GEMINI_IMAGE_MODEL` will trigger a WARNING and fall back to `gemini-nano-banana-2.1`. |
 | KI-4 | The standard library `imghdr` module is not used in `ImageValidationService`. It was removed in Python 3.13. Dimension parsing uses pure-Python JPEG SOF marker scanning and PNG IHDR byte parsing instead. If the image header is malformed or truncated, dimension extraction fails silently with a WARNING log, and the size/magic-byte checks are still applied. |
 | KI-5 | JPEG dimension parsing uses only SOF0 (baseline) and SOF2 (progressive) markers. Progressive JPEGs with rare marker layouts may not have their dimensions extracted. The file still passes validation if magic bytes and size checks pass; a WARNING is logged. |
 | KI-6 | Generated images carry Google's invisible SynthID watermark. No attempt is made to detect or strip it. This is documented in `README.md` and `docs/phase1/cost_and_limitations.md`. |

@@ -36,7 +36,7 @@ _MIN_SIZE = 4096
 def _make_config(api_key: str | None = "test-key") -> ImageGenerationConfig:
     return ImageGenerationConfig(
         api_key=api_key,
-        model="gemini-nano-banana-3",
+        model="gemini-nano-banana-2.1",
         image_size="1K",
         aspect_ratio="4:3",
         max_retries=0,  # no retries in service tests — avoids sleep()
@@ -289,7 +289,7 @@ class TestBudgetExceeded(unittest.TestCase):
         """
         config = ImageGenerationConfig(
             api_key="test-key",
-            model="gemini-nano-banana-3",
+            model="gemini-nano-banana-2.1",
             image_size="1K",
             aspect_ratio="4:3",
             max_retries=0,
@@ -366,7 +366,7 @@ class TestPerRequestTimeout(unittest.TestCase):
         """With total_budget_secs=0, all prompts are marked generation_budget_exceeded."""
         config = ImageGenerationConfig(
             api_key="test-key",
-            model="gemini-nano-banana-3",
+            model="gemini-nano-banana-2.1",
             image_size="1K",
             aspect_ratio="4:3",
             max_retries=0,
@@ -393,7 +393,7 @@ class TestPerRequestTimeout(unittest.TestCase):
         import time as _time_mod
         config = ImageGenerationConfig(
             api_key="test-key",
-            model="gemini-nano-banana-3",
+            model="gemini-nano-banana-2.1",
             image_size="1K",
             aspect_ratio="4:3",
             max_retries=0,
@@ -433,7 +433,7 @@ class TestPerRequestTimeout(unittest.TestCase):
         import time as _time_mod
         config = ImageGenerationConfig(
             api_key="test-key",
-            model="gemini-nano-banana-3",
+            model="gemini-nano-banana-2.1",
             image_size="1K",
             aspect_ratio="4:3",
             max_retries=0,
@@ -478,7 +478,7 @@ class TestPerRequestTimeout(unittest.TestCase):
         import time as _time_mod
         config = ImageGenerationConfig(
             api_key="test-key",
-            model="gemini-nano-banana-3",
+            model="gemini-nano-banana-2.1",
             image_size="1K",
             aspect_ratio="4:3",
             max_retries=0,
@@ -556,7 +556,7 @@ class TestDeadlineEnforcedDuringRetry(unittest.TestCase):
         import time as _time_mod
         config = ImageGenerationConfig(
             api_key="test-key",
-            model="gemini-nano-banana-3",
+            model="gemini-nano-banana-2.1",
             image_size="1K",
             aspect_ratio="4:3",
             max_retries=2,  # allow retries
@@ -612,7 +612,7 @@ class TestDeadlineEnforcedDuringRetry(unittest.TestCase):
         import time as _time_mod
         config = ImageGenerationConfig(
             api_key="test-key",
-            model="gemini-nano-banana-3",
+            model="gemini-nano-banana-2.1",
             image_size="1K",
             aspect_ratio="4:3",
             max_retries=3,  # allow retries so we reach sleep
@@ -694,7 +694,7 @@ class TestDeadlineEnforcedDuringRetry(unittest.TestCase):
         import time as _time_mod
         config = ImageGenerationConfig(
             api_key="test-key",
-            model="gemini-nano-banana-3",
+            model="gemini-nano-banana-2.1",
             image_size="1K",
             aspect_ratio="4:3",
             max_retries=0,
@@ -751,7 +751,7 @@ class TestRetryTimeoutRecalculation(unittest.TestCase):
         import time as _time_mod
         config = ImageGenerationConfig(
             api_key="test-key",
-            model="gemini-nano-banana-3",
+            model="gemini-nano-banana-2.1",
             image_size="1K",
             aspect_ratio="4:3",
             max_retries=1,
@@ -806,7 +806,7 @@ class TestRetryTimeoutRecalculation(unittest.TestCase):
         import time as _time_mod
         config = ImageGenerationConfig(
             api_key="test-key",
-            model="gemini-nano-banana-3",
+            model="gemini-nano-banana-2.1",
             image_size="1K",
             aspect_ratio="4:3",
             max_retries=2,
@@ -850,7 +850,7 @@ class TestRetryTimeoutRecalculation(unittest.TestCase):
         import time as _time_mod
         config = ImageGenerationConfig(
             api_key="test-key",
-            model="gemini-nano-banana-3",
+            model="gemini-nano-banana-2.1",
             image_size="1K",
             aspect_ratio="4:3",
             max_retries=1,
