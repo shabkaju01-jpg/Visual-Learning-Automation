@@ -2,8 +2,9 @@
 
 **Project:** Visual Learning Automation Studio (VLAS)  
 **Phase:** 1 — Gemini Image Generation  
-**Revision:** 8 (re-run after the Revision 8 review corrections B1–B3)  
+**Revision:** 8 (finalization run)  
 **Branch:** `phase/1-gemini-integration` (worktree `.worktrees/phase1-gemini`)  
+**Code state at run time:** commit `02c57a5` (implementation HEAD; this report and the doc corrections are committed on top of it)  
 **Date:** 2026-12-15  
 
 ## Environment
@@ -14,48 +15,58 @@
 | Pillow | 13.0.0 |
 | google-genai | 1.75.0 (requirements pin: `google-genai>=1.0,<2`) |
 | pytest | 9.2.0 |
-| Builder | `local_builder.py` listening on 127.0.0.1:8765 (worktree checkout, restarted before this run with `PUPPETEER_EXECUTABLE_PATH` pinned to system Chrome; `/health` returned `status: ok`, output root = worktree `output/`) |
-| Mermaid CLI | global `mmdc` (`%APPDATA%\npm`) with `PUPPETEER_EXECUTABLE_PATH` pinned to `C:\Program Files\Google\Chrome\Application\chrome.exe` — the Playwright-managed Chromium in this environment is missing `icudtl.dat` and cannot launch |
-| GEMINI_API_KEY | not set — live smoke verification recorded as PENDING below (skip path executed, exit code 0) |
+| Builder | `local_builder.py` listening on 127.0.0.1:8765, started from the worktree checkout with `PUPPETEER_EXECUTABLE_PATH` pinned to system Chrome; `/health` before the run returned `{"status":"ok","service":"vlas-builder","output":"<worktree>\\output"}` |
+| Mermaid CLI | global `mmdc` resolved by `local_builder._resolve_mmdc()`; `PUPPETEER_EXECUTABLE_PATH` pinned to `C:\Program Files\Google\Chrome\Application\chrome.exe` for the in-process build suite — the Playwright-managed Chromium in this environment is missing `icudtl.dat` and cannot launch |
+| GEMINI_API_KEY | not set in the environment and not present in the main checkout `.env` — live smoke verification recorded as PENDING below (skip path executed, exit code 0) |
 
 ## Results Summary
 
-| Command | Result |
-|---|---|
-| `py -3.11 -m pytest tests/phase1/test_image_validation.py -v` | 40 passed, 0 failed, 0 skipped |
-| `py -3.11 -m pytest tests/phase1/test_gemini_provider.py -v` | 31 passed, 0 failed, 0 skipped (includes `test_api_key_not_in_context`) |
-| `py -3.11 -m pytest tests/phase1/test_image_service.py -v` | 28 passed, 0 failed, 0 skipped |
-| `py -3.11 -m pytest tests/phase1/test_pipeline_integration.py -v` | 10 passed, 0 failed, 0 skipped |
-| `py -3.11 -m pytest tests/phase1/test_regression_phase1.py -v` | 12 passed, 0 failed, 0 skipped |
-| `py -3.11 -m pytest test_outputs.py -v` | 17 passed, 0 failed, 5 skipped (PNG/PDF degraded-mode skips only) |
-| `py -3.11 -m pytest test_regression.py -v` | 33 passed, 0 failed, 0 skipped |
-| `py -3.11 automation/tests/test_full_cycle.py` | 18 PASS, 0 FAIL |
-| `py -3.11 tests/phase1/smoke_test_gemini_live.py` (GEMINI_API_KEY unset) | SKIP with exit code 0; live verification PENDING (KI-R8-1) |
+Skipped tests are never counted as passed. Counts below are the pytest/runner summaries verbatim from the captures in this report.
 
-Skipped tests are never counted as passed. All Phase 1 suites: 0 failures; `test_pipeline_integration.py` and `test_regression_phase1.py`: 0 skips.
+### Phase 1 integration suites (`tests/phase1/`)
 
-## Command 1 — tests/phase1/test_image_validation.py
+| Command | Passed | Failed | Skipped |
+|---|---|---|---|
+| `py -3.11 -m pytest tests/phase1/test_image_validation.py -v` | 40 | 0 | 0 |
+| `py -3.11 -m pytest tests/phase1/test_gemini_provider.py -v` | 31 | 0 | 0 |
+| `py -3.11 -m pytest tests/phase1/test_image_service.py -v` | 28 | 0 | 0 |
+| `py -3.11 -m pytest tests/phase1/test_pipeline_integration.py -v` | 10 | 0 | 0 |
+| `py -3.11 -m pytest tests/phase1/test_regression_phase1.py -v` | 12 | 0 | 0 |
+| `py -3.11 tests/phase1/smoke_test_gemini_live.py` | n/a (skip path) | 0 | n/a — SKIP with exit code 0; live verification PENDING (KI-R8-1) |
+
+Phase 1 totals: 121 passed, 0 failed, 0 skipped across the five pytest suites.
+
+### Phase 0 regression and artifact suites (repo root and `automation/tests/`)
+
+| Command | Passed | Failed | Skipped |
+|---|---|---|---|
+| `py -3.11 -m pytest test_outputs.py -v` | 17 | 0 | 5 (PNG/PDF degraded-mode skips only) |
+| `py -3.11 -m pytest test_regression.py -v` | 33 | 0 | 0 |
+| `py -3.11 automation/tests/test_full_cycle.py` | 18 PASS | 0 FAIL | 0 |
+
+All suites exited with code 0. Deviation note: the first execution of `test_outputs.py` in this session ran without `PUPPETEER_EXECUTABLE_PATH` pinned and produced 15 passed / 7 skipped (the two SVG tests skipped because the in-process build could not render SVG through the broken Playwright Chromium cache). The suite was re-run unchanged with the Chrome pin restored — the command above and the counts in the table are from that run, matching the Revision 8 baseline of 17 passed / 0 failed / 5 skipped. No test was deselected or removed.
+
+## Command 1 — tests/phase1/test_image_validation.py (Phase 1)
 
 ```
-py.exe : C:\Users\admin\AppData\Local\Programs\Python\Python311\Lib\site-pa
-ckages\pytest_asyncio\plugin.py:299: PytestDeprecationWarning: The 
-configuration option "asyncio_default_fixture_loop_scope" is unset.
-At line:2 char:3
-+   & py @($x.c) *>&1 | Out-File -FilePath (Join-Path $out ("cmd" + $x. ...
-+   ~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (C:\Users\admin\...cope" is un 
-   set.:String) [], RemoteException
+py.exe : C:\Users\admin\AppData\Local\Programs\Python\Python311\Lib\site-packag
+es\pytest_asyncio\plugin.py:299: PytestDeprecationWarning: The configuration 
+option "asyncio_default_fixture_loop_scope" is unset.
+At J:\Android\GenAI\ShabKaju\Visual-Learning-Automation-Studio-MVP\.worktrees\p
+hase1-gemini\docs\phase1\_run_r8_suites.ps1:19 char:12
++   $text = (& py @($x.c) *>&1 | Out-String)
++            ~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (C:\Users\admin\...cope" is unset. 
+   :String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
-The event loop scope for asynchronous fixtures will default to the 
-"fixture" caching scope. Future versions of pytest-asyncio will default 
-the loop scope for asynchronous fixtures to "function" scope. Set the 
-default fixture loop scope explicitly in order to avoid unexpected 
-behavior in the future. Valid fixture loop scopes are: "function", 
-"class", "module", "package", "session"
+The event loop scope for asynchronous fixtures will default to the "fixture" 
+caching scope. Future versions of pytest-asyncio will default the loop scope 
+for asynchronous fixtures to "function" scope. Set the default fixture loop 
+scope explicitly in order to avoid unexpected behavior in the future. Valid 
+fixture loop scopes are: "function", "class", "module", "package", "session"
 
-  
-warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
 ============================= test session starts =============================
 platform win32 -- Python 3.11.9, pytest-9.2.0, pluggy-1.6.0 -- C:\Users\admin\AppData\Local\Programs\Python\Python311\python.exe
 cachedir: .pytest_cache
@@ -106,32 +117,33 @@ tests/phase1/test_image_validation.py::TestMinimumDimensionEnforcement::test_png
 tests/phase1/test_image_validation.py::TestMinimumDimensionEnforcement::test_png_128x127_fails PASSED [ 97%]
 tests/phase1/test_image_validation.py::TestMinimumDimensionEnforcement::test_png_128x128_passes PASSED [100%]
 
-============================= 40 passed in 0.40s ==============================
+============================= 40 passed in 0.39s ==============================
+
 ```
+
 Exit code: 0
 
-## Command 2 — tests/phase1/test_gemini_provider.py
+## Command 2 — tests/phase1/test_gemini_provider.py (Phase 1)
 
 ```
-py.exe : C:\Users\admin\AppData\Local\Programs\Python\Python311\Lib\site-pa
-ckages\pytest_asyncio\plugin.py:299: PytestDeprecationWarning: The 
-configuration option "asyncio_default_fixture_loop_scope" is unset.
-At line:2 char:3
-+   & py @($x.c) *>&1 | Out-File -FilePath (Join-Path $out ("cmd" + $x. ...
-+   ~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (C:\Users\admin\...cope" is un 
-   set.:String) [], RemoteException
+py.exe : C:\Users\admin\AppData\Local\Programs\Python\Python311\Lib\site-packag
+es\pytest_asyncio\plugin.py:299: PytestDeprecationWarning: The configuration 
+option "asyncio_default_fixture_loop_scope" is unset.
+At J:\Android\GenAI\ShabKaju\Visual-Learning-Automation-Studio-MVP\.worktrees\p
+hase1-gemini\docs\phase1\_run_r8_suites.ps1:19 char:12
++   $text = (& py @($x.c) *>&1 | Out-String)
++            ~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (C:\Users\admin\...cope" is unset. 
+   :String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
-The event loop scope for asynchronous fixtures will default to the 
-"fixture" caching scope. Future versions of pytest-asyncio will default 
-the loop scope for asynchronous fixtures to "function" scope. Set the 
-default fixture loop scope explicitly in order to avoid unexpected 
-behavior in the future. Valid fixture loop scopes are: "function", 
-"class", "module", "package", "session"
+The event loop scope for asynchronous fixtures will default to the "fixture" 
+caching scope. Future versions of pytest-asyncio will default the loop scope 
+for asynchronous fixtures to "function" scope. Set the default fixture loop 
+scope explicitly in order to avoid unexpected behavior in the future. Valid 
+fixture loop scopes are: "function", "class", "module", "package", "session"
 
-  
-warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
 ============================= test session starts =============================
 platform win32 -- Python 3.11.9, pytest-9.2.0, pluggy-1.6.0 -- C:\Users\admin\AppData\Local\Programs\Python\Python311\python.exe
 cachedir: .pytest_cache
@@ -173,32 +185,33 @@ tests/phase1/test_gemini_provider.py::TestApiKeyNotInChainOrTraceback::test_api_
 tests/phase1/test_gemini_provider.py::TestApiKeyNotInChainOrTraceback::test_api_key_not_in_metadata_json PASSED [ 96%]
 tests/phase1/test_gemini_provider.py::TestApiKeyNotInChainOrTraceback::test_api_key_not_in_traceback PASSED [100%]
 
-============================= 31 passed in 0.17s ==============================
+============================= 31 passed in 0.22s ==============================
+
 ```
+
 Exit code: 0
 
-## Command 3 — tests/phase1/test_image_service.py
+## Command 3 — tests/phase1/test_image_service.py (Phase 1)
 
 ```
-py.exe : C:\Users\admin\AppData\Local\Programs\Python\Python311\Lib\site-pa
-ckages\pytest_asyncio\plugin.py:299: PytestDeprecationWarning: The 
-configuration option "asyncio_default_fixture_loop_scope" is unset.
-At line:2 char:3
-+   & py @($x.c) *>&1 | Out-File -FilePath (Join-Path $out ("cmd" + $x. ...
-+   ~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (C:\Users\admin\...cope" is un 
-   set.:String) [], RemoteException
+py.exe : C:\Users\admin\AppData\Local\Programs\Python\Python311\Lib\site-packag
+es\pytest_asyncio\plugin.py:299: PytestDeprecationWarning: The configuration 
+option "asyncio_default_fixture_loop_scope" is unset.
+At J:\Android\GenAI\ShabKaju\Visual-Learning-Automation-Studio-MVP\.worktrees\p
+hase1-gemini\docs\phase1\_run_r8_suites.ps1:19 char:12
++   $text = (& py @($x.c) *>&1 | Out-String)
++            ~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (C:\Users\admin\...cope" is unset. 
+   :String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
-The event loop scope for asynchronous fixtures will default to the 
-"fixture" caching scope. Future versions of pytest-asyncio will default 
-the loop scope for asynchronous fixtures to "function" scope. Set the 
-default fixture loop scope explicitly in order to avoid unexpected 
-behavior in the future. Valid fixture loop scopes are: "function", 
-"class", "module", "package", "session"
+The event loop scope for asynchronous fixtures will default to the "fixture" 
+caching scope. Future versions of pytest-asyncio will default the loop scope 
+for asynchronous fixtures to "function" scope. Set the default fixture loop 
+scope explicitly in order to avoid unexpected behavior in the future. Valid 
+fixture loop scopes are: "function", "class", "module", "package", "session"
 
-  
-warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
 ============================= test session starts =============================
 platform win32 -- Python 3.11.9, pytest-9.2.0, pluggy-1.6.0 -- C:\Users\admin\AppData\Local\Programs\Python\Python311\python.exe
 cachedir: .pytest_cache
@@ -237,33 +250,33 @@ tests/phase1/test_image_service.py::TestRetryTimeoutRecalculation::test_no_sdk_c
 tests/phase1/test_image_service.py::TestRetryTimeoutRecalculation::test_retry_timeout_recalculated PASSED [ 96%]
 tests/phase1/test_image_service.py::TestRetryTimeoutRecalculation::test_timeout_during_final_retry PASSED [100%]
 
-============================= 28 passed in 0.23s ==============================
+============================= 28 passed in 0.25s ==============================
+
 ```
+
 Exit code: 0
 
-## Command 4 — tests/phase1/test_pipeline_integration.py
+## Command 4 — tests/phase1/test_pipeline_integration.py (Phase 1, against the live builder on 127.0.0.1:8765)
 
 ```
-py.exe : C:\Users\admin\AppData\Local\Programs\Python\Python311\Lib\site-pa
-ckages\pytest_asyncio\plugin.py:299: PytestDeprecationWarning: The 
-configuration option "asyncio_default_fixture_loop_scope" is unset.
-At J:\Android\GenAI\ShabKaju\Visual-Learning-Automation-Studio-MVP\.worktre
-es\phase1-gemini\docs\phase1\_r8cap\run_builder_suites.ps1:7 char:14
-+     $text = (& py @($argv) *>&1 | Out-String)
-+              ~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (C:\Users\admin\...cope" is un 
-   set.:String) [], RemoteException
+py.exe : C:\Users\admin\AppData\Local\Programs\Python\Python311\Lib\site-packag
+es\pytest_asyncio\plugin.py:299: PytestDeprecationWarning: The configuration 
+option "asyncio_default_fixture_loop_scope" is unset.
+At J:\Android\GenAI\ShabKaju\Visual-Learning-Automation-Studio-MVP\.worktrees\p
+hase1-gemini\docs\phase1\_run_r8_suites.ps1:19 char:12
++   $text = (& py @($x.c) *>&1 | Out-String)
++            ~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (C:\Users\admin\...cope" is unset. 
+   :String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
-The event loop scope for asynchronous fixtures will default to the 
-"fixture" caching scope. Future versions of pytest-asyncio will default 
-the loop scope for asynchronous fixtures to "function" scope. Set the 
-default fixture loop scope explicitly in order to avoid unexpected 
-behavior in the future. Valid fixture loop scopes are: "function", 
-"class", "module", "package", "session"
+The event loop scope for asynchronous fixtures will default to the "fixture" 
+caching scope. Future versions of pytest-asyncio will default the loop scope 
+for asynchronous fixtures to "function" scope. Set the default fixture loop 
+scope explicitly in order to avoid unexpected behavior in the future. Valid 
+fixture loop scopes are: "function", "class", "module", "package", "session"
 
-  
-warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
 ============================= test session starts =============================
 platform win32 -- Python 3.11.9, pytest-9.2.0, pluggy-1.6.0 -- C:\Users\admin\AppData\Local\Programs\Python\Python311\python.exe
 cachedir: .pytest_cache
@@ -284,33 +297,33 @@ tests/phase1/test_pipeline_integration.py::TestPipelineIntegration::test_no_prov
 tests/phase1/test_pipeline_integration.py::TestPipelineIntegration::test_provider_none_existing_files_present PASSED [ 90%]
 tests/phase1/test_pipeline_integration.py::TestPipelineIntegration::test_provider_none_no_metadata_file PASSED [100%]
 
-============================= 10 passed in 22.59s =============================
+============================= 10 passed in 21.29s =============================
+
 ```
+
 Exit code: 0
 
-## Command 5 — tests/phase1/test_regression_phase1.py
+## Command 5 — tests/phase1/test_regression_phase1.py (Phase 1, against the live builder on 127.0.0.1:8765)
 
 ```
-py.exe : C:\Users\admin\AppData\Local\Programs\Python\Python311\Lib\site-pa
-ckages\pytest_asyncio\plugin.py:299: PytestDeprecationWarning: The 
-configuration option "asyncio_default_fixture_loop_scope" is unset.
-At J:\Android\GenAI\ShabKaju\Visual-Learning-Automation-Studio-MVP\.worktre
-es\phase1-gemini\docs\phase1\_r8cap\run_builder_suites.ps1:7 char:14
-+     $text = (& py @($argv) *>&1 | Out-String)
-+              ~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (C:\Users\admin\...cope" is un 
-   set.:String) [], RemoteException
+py.exe : C:\Users\admin\AppData\Local\Programs\Python\Python311\Lib\site-packag
+es\pytest_asyncio\plugin.py:299: PytestDeprecationWarning: The configuration 
+option "asyncio_default_fixture_loop_scope" is unset.
+At J:\Android\GenAI\ShabKaju\Visual-Learning-Automation-Studio-MVP\.worktrees\p
+hase1-gemini\docs\phase1\_run_r8_suites.ps1:19 char:12
++   $text = (& py @($x.c) *>&1 | Out-String)
++            ~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (C:\Users\admin\...cope" is unset. 
+   :String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
-The event loop scope for asynchronous fixtures will default to the 
-"fixture" caching scope. Future versions of pytest-asyncio will default 
-the loop scope for asynchronous fixtures to "function" scope. Set the 
-default fixture loop scope explicitly in order to avoid unexpected 
-behavior in the future. Valid fixture loop scopes are: "function", 
-"class", "module", "package", "session"
+The event loop scope for asynchronous fixtures will default to the "fixture" 
+caching scope. Future versions of pytest-asyncio will default the loop scope 
+for asynchronous fixtures to "function" scope. Set the default fixture loop 
+scope explicitly in order to avoid unexpected behavior in the future. Valid 
+fixture loop scopes are: "function", "class", "module", "package", "session"
 
-  
-warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
 ============================= test session starts =============================
 platform win32 -- Python 3.11.9, pytest-9.2.0, pluggy-1.6.0 -- C:\Users\admin\AppData\Local\Programs\Python\Python311\python.exe
 cachedir: .pytest_cache
@@ -333,33 +346,29 @@ tests/phase1/test_regression_phase1.py::TestBuildContractRegression::test_two_ra
 tests/phase1/test_regression_phase1.py::TestBuildContractRegression::test_valid_payload_all_existing_fields_present PASSED [ 91%]
 tests/phase1/test_regression_phase1.py::TestBuildContractRegression::test_valid_payload_returns_200 PASSED [100%]
 
-============================= 12 passed in 28.22s =============================
+============================= 12 passed in 26.44s =============================
+
 ```
+
 Exit code: 0
 
-## Command 6 — test_outputs.py
+## Command 6 — test_outputs.py (Phase 0 artifact suite; run with `PUPPETEER_EXECUTABLE_PATH=C:\Program Files\Google\Chrome\Application\chrome.exe`)
 
 ```
-py.exe : C:\Users\admin\AppData\Local\Programs\Python\Python311\Lib\site-pa
-ckages\pytest_asyncio\plugin.py:299: PytestDeprecationWarning: The 
-configuration option "asyncio_default_fixture_loop_scope" is unset.
-At J:\Android\GenAI\ShabKaju\Visual-Learning-Automation-Studio-MVP\.worktre
-es\phase1-gemini\docs\phase1\_r8cap\run_builder_suites.ps1:7 char:14
-+     $text = (& py @($argv) *>&1 | Out-String)
-+              ~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (C:\Users\admin\...cope" is un 
-   set.:String) [], RemoteException
+py.exe : C:\Users\admin\AppData\Local\Programs\Python\Python311\Lib\site-packages\pytest_asyncio\plugin.py:299: 
+PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+At line:1 char:98
++ ... e.exe'; $text = (& py -3.11 -m pytest test_outputs.py -v *>&1 | Out-S ...
++                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (C:\Users\admin\...cope" is unset.:String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
-The event loop scope for asynchronous fixtures will default to the 
-"fixture" caching scope. Future versions of pytest-asyncio will default 
-the loop scope for asynchronous fixtures to "function" scope. Set the 
-default fixture loop scope explicitly in order to avoid unexpected 
-behavior in the future. Valid fixture loop scopes are: "function", 
-"class", "module", "package", "session"
+The event loop scope for asynchronous fixtures will default to the "fixture" caching scope. Future versions of 
+pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default 
+fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes 
+are: "function", "class", "module", "package", "session"
 
-  
-warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
 ============================= test session starts =============================
 platform win32 -- Python 3.11.9, pytest-9.2.0, pluggy-1.6.0 -- C:\Users\admin\AppData\Local\Programs\Python\Python311\python.exe
 cachedir: .pytest_cache
@@ -393,33 +402,30 @@ test_outputs.py::TestOutputFiles::test_svg_valid PASSED                  [ 90%]
 test_outputs.py::TestForcedDegradedModes::test_partial_playwright_output_reports_only_the_missing_artifact PASSED [ 95%]
 test_outputs.py::TestForcedDegradedModes::test_source_only_contract_when_no_render_tools_resolve PASSED [100%]
 
-======================== 17 passed, 5 skipped in 7.37s ========================
+======================== 17 passed, 5 skipped in 5.30s ========================
+
 ```
+
 Exit code: 0
 
-## Command 7 — test_regression.py
+## Command 7 — test_regression.py (Phase 0 regression suite)
 
 ```
-py.exe : C:\Users\admin\AppData\Local\Programs\Python\Python311\Lib\site-pa
-ckages\pytest_asyncio\plugin.py:299: PytestDeprecationWarning: The 
-configuration option "asyncio_default_fixture_loop_scope" is unset.
-At J:\Android\GenAI\ShabKaju\Visual-Learning-Automation-Studio-MVP\.worktre
-es\phase1-gemini\docs\phase1\_r8cap\run_builder_suites.ps1:7 char:14
-+     $text = (& py @($argv) *>&1 | Out-String)
-+              ~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (C:\Users\admin\...cope" is un 
-   set.:String) [], RemoteException
+py.exe : C:\Users\admin\AppData\Local\Programs\Python\Python311\Lib\site-packages\pytest_asyncio\plugin.py:299: 
+PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+At J:\Android\GenAI\ShabKaju\Visual-Learning-Automation-Studio-MVP\.worktrees\phase1-gemini\docs\phase1\_run_r8_
+suites.ps1:19 char:12
++   $text = (& py @($x.c) *>&1 | Out-String)
++            ~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (C:\Users\admin\...cope" is unset.:String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
-The event loop scope for asynchronous fixtures will default to the 
-"fixture" caching scope. Future versions of pytest-asyncio will default 
-the loop scope for asynchronous fixtures to "function" scope. Set the 
-default fixture loop scope explicitly in order to avoid unexpected 
-behavior in the future. Valid fixture loop scopes are: "function", 
-"class", "module", "package", "session"
+The event loop scope for asynchronous fixtures will default to the "fixture" caching scope. Future versions of 
+pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default 
+fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes 
+are: "function", "class", "module", "package", "session"
 
-  
-warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
 ============================= test session starts =============================
 platform win32 -- Python 3.11.9, pytest-9.2.0, pluggy-1.6.0 -- C:\Users\admin\AppData\Local\Programs\Python\Python311\python.exe
 cachedir: .pytest_cache
@@ -464,11 +470,13 @@ test_regression.py::TestReviewEndpoints::test_review_analyze_returns_decision_js
 test_regression.py::TestReviewEndpoints::test_review_collect_requires_phase_and_execution_ids PASSED [ 96%]
 test_regression.py::TestReviewEndpoints::test_review_collect_returns_manifest_json PASSED [100%]
 
-============================= 33 passed in 35.47s =============================
+============================= 33 passed in 34.09s =============================
+
 ```
+
 Exit code: 0
 
-## Command 8 — automation/tests/test_full_cycle.py
+## Command 8 — automation/tests/test_full_cycle.py (Phase 0 automation cycle)
 
 ```
 
@@ -505,19 +513,20 @@ PASS: test-phase-01_approved.json written after APPROVED decision
 ==================================================
 Results: 18 PASS, 0 FAIL
 CYCLE TEST: ALL PASSED
+
 ```
+
 Exit code: 0
 
 ## Live Gemini Smoke Test
 
-```
-> py -3.11 tests/phase1/smoke_test_gemini_live.py
+Command: `py -3.11 tests/phase1/smoke_test_gemini_live.py`
 
+```
 SKIP: GEMINI_API_KEY is not set in the environment.
       Set GEMINI_API_KEY to run the live smoke test.
 ```
-Exit code: 0
 
-Live verification status: **PENDING** — `GEMINI_API_KEY` was not present in the environment, so the live API path was not exercised in this run (KI-R8-1). The skip path was executed and exits 0 with a clear message; the key value is never printed.
+Exit code: 0.
 
-
+Live verification status: **PENDING** — `GEMINI_API_KEY` was not present in the environment or in the main checkout `.env`, so the live API path was not exercised (KI-R8-1). The skip path was executed and exits 0 with a clear message; the key value is never printed. Model, SDK version, result, dimensions, and file size for a live run will be recorded here once a billing-enabled key is available. **Production readiness is not claimed while live verification is pending.**
